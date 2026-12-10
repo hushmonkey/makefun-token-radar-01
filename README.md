@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/hushmonkey/makefun-token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/hushmonkey/makefun-token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Token Radar — Pre-Token Value Intelligence. A dashboard ranking 758 pre-token protocols by implied valuation (Huber size-curve + peer odds + bootstrap CI), with net EV/hr farm plans and evidence strips for every protocol.
+Token Radar v5 — Pre-Token Value Intelligence. A dashboard ranking pre-token protocols by implied valuation (Huber size-curve + 365-day peer odds + bootstrap 80% CI + pro-rata farm EV/hr), with net EV/hr farm plans, calibration metrics (Brier/AUC/slope/SE), walk-forward validation, and evidence strips for every protocol.
 
 ## Run it
 

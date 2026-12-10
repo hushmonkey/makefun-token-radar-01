@@ -43,8 +43,15 @@
     var growthMult = 1 + (growth / 100) * model.growth_weight;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-    var base = (DATA.model?.category_base ?? 1.2); // simplified; full calc in detail
-    return Math.max(1, Math.round(row.tvl_usd * base * growthMult * maturity));
+
+    // Full model: use per-row model outputs (category_base, size_curve, chain_diversity, peer_anchor)
+    var m = row.model || {};
+    var base = m.category_base !== undefined ? m.category_base : (model?.category_base ?? 1.2);
+    var sizeCurve = m.size_curve !== undefined ? m.size_curve : 1.0;
+    var chainDiv = m.chain_diversity !== undefined ? m.chain_diversity : 1.0;
+    var peerAnchor = m.peer_anchor !== undefined ? m.peer_anchor : 1.0;
+
+    return Math.max(1, Math.round(row.tvl_usd * base * sizeCurve * growthMult * maturity * chainDiv * peerAnchor));
   }
 
   function el(tag, attrs) {
@@ -106,9 +113,12 @@
     var chain = chainOf(p);
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
+    var action = actionFor(p, capital, chain);
+    // Use model constants if available
+    var fee = capital >= 150 ? (DATA.model?.farm_fee_tier2 ?? 8) : (DATA.model?.farm_fee_tier1 ?? 4);
     return [
       { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
-      { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas', time: '15 minutes to set up' },
+      { text: action, cost: '$' + capital + ' of capital and about $' + fee + ' of gas', time: '15 minutes to set up' },
       { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
       { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
       { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
@@ -176,7 +186,7 @@
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', { text: DATA.watchlist_size + ' watchlist protocols, ranked by implied value' }),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Implied value is a model, not a promise.' })
+        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Peer odds use a ' + (DATA.model.peer_window_days ?? 365) + '-day window. Implied value is a model, not a promise.' })
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
@@ -192,7 +202,7 @@
     var cal = DATA.calibration;
     return el('section', { class: 'panel model' },
       el('h2', { text: 'Model calibration (held-out test set + walk-forward)' }),
-      el('p', { class: 'sub', text: 'Every term is fitted on an 80/20 split by slug hash. The test set is never seen during fitting. Walk-forward validates across list-date cohorts.' }),
+      el('p', { class: 'sub', text: 'Every term is fitted on an 80/20 split by slug hash. The test set is never seen during fitting. Walk-forward validates across list-date cohorts. Peer odds use a ' + (DATA.model.peer_window_days ?? 365) + '-day window.' }),
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'Token odds Brier score' }), el('b', { class: 'num', text: fmtFloat(cal.token_odds_brier, 6) + ' (lower is better)' })),
         el('div', null, el('span', { text: 'Token odds AUC' }), el('b', { class: 'num', text: fmtFloat(cal.token_odds_auc, 4) + ' (0.5 = random, 1.0 = perfect)' })),
@@ -334,7 +344,7 @@
       el('div', { class: 'formula' },
         'implied = round( tvl_usd \u00d7 category_base \u00d7 size_curve(Huber) \u00d7 (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 \u00d7 ' + m.growth_weight + ') \u00d7 (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' \u00d7 ' + m.maturity_range + ') \u00d7 chain_diversity \u00d7 peer_anchor )'
       ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown. Size curve (Huber) tempers TVL influence; peer anchor uses category peers with tokens to estimate mcap/tvl ratio. Bootstrap rank ranges give an 80% confidence interval.' })
+      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown. Size curve (Huber) tempers TVL influence; peer anchor uses category peers with tokens to estimate mcap/tvl ratio. Peer odds use a ' + (m.peer_window_days ?? 365) + '-day window. Bootstrap rank ranges give an 80% confidence interval. Farm EV uses configurable airdrop share (' + ((m.farm_airdrop_share ?? 0.005) * 100).toFixed(1) + '%) and conservative share (' + ((m.farm_airdrop_share_conservative ?? 0.001) * 100).toFixed(1) + '%).' })
     );
   }
 
@@ -377,9 +387,10 @@
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'Category peers' }), el('b', { class: 'num', text: '\u2014' })),
         el('div', null, el('span', { text: 'Launched a token' }), el('b', { class: 'num', text: row.peer_odds_pct !== undefined ? row.peer_odds_pct.toFixed(2) + '%' : 'n/a' })),
-        el('div', null, el('span', { text: '90% CI' }), el('b', { class: 'num', text: (row.peer_odds_low !== undefined && row.peer_odds_high !== undefined) ? row.peer_odds_low.toFixed(2) + '% \u2013 ' + row.peer_odds_high.toFixed(2) + '%' : 'n/a' }))
+        el('div', null, el('span', { text: '90% CI' }), el('b', { class: 'num', text: (row.peer_odds_low !== undefined && row.peer_odds_high !== undefined) ? row.peer_odds_low.toFixed(2) + '% \u2013 ' + row.peer_odds_high.toFixed(2) + '%' : 'n/a' })),
+        el('div', null, el('span', { text: 'Peer window' }), el('b', { class: 'num', text: String(DATA.model.peer_window_days ?? 365) + ' days' }))
       ),
-      el('p', { class: 'sub', text: 'Fraction of same-category protocols that already have a token. Higher odds mean the category is more likely to produce a token; not a prediction for this protocol alone.' })
+      el('p', { class: 'sub', text: 'Fraction of same-category protocols that already have a token within the ' + (DATA.model.peer_window_days ?? 365) + '-day window. Higher odds mean the category is more likely to produce a token; not a prediction for this protocol alone.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Rank confidence (bootstrap 80% CI)' }),
@@ -401,9 +412,11 @@
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm economics (net EV per hour)' }),
       el('div', { class: 'equation' },
-        el('div', null, el('span', { text: 'Net EV / hour' }), el('b', { class: 'num', text: row.farm_ev_per_hour !== undefined ? fmtUsd(row.farm_ev_per_hour) + '/h' : 'n/a' }))
+        el('div', null, el('span', { text: 'Net EV / hour' }), el('b', { class: 'num', text: row.farm_ev_per_hour !== undefined ? fmtUsd(row.farm_ev_per_hour) + '/h' : 'n/a' })),
+        el('div', null, el('span', { text: 'Airdrop share' }), el('b', { class: 'num', text: ((DATA.model.farm_airdrop_share ?? 0.005) * 100).toFixed(1) + '%' })),
+        el('div', null, el('span', { text: 'Conservative share' }), el('b', { class: 'num', text: ((DATA.model.farm_airdrop_share_conservative ?? 0.001) * 100).toFixed(1) + '%' }))
       ),
-      el('p', { class: 'sub', text: 'Expected reward minus costs, divided by hours of work. Pro-rata by token odds and conservative airdrop share. Positive means the farm plan pays for its time; negative means it costs more than it likely returns. Used only for ranking effort, not financial advice.' })
+      el('p', { class: 'sub', text: 'Expected reward minus costs, divided by hours of work. Pro-rata by token odds and configurable airdrop share (' + ((DATA.model.farm_airdrop_share ?? 0.005) * 100).toFixed(1) + '%) plus conservative share (' + ((DATA.model.farm_airdrop_share_conservative ?? 0.001) * 100).toFixed(1) + '%). Positive means the farm plan pays for its time; negative means it costs more than it likely returns. Used only for ranking effort, not financial advice.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),

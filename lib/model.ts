@@ -55,10 +55,15 @@ export interface ModelConstants {
   huber_slope_high: number;
   peer_min_category: number;
   peer_min_with_token: number;
+  peer_window_days: number;
   bootstrap_samples: number;
   calibration_split: number;
   walk_forward_folds: number;
   min_cohort_size: number;
+  farm_airdrop_share: number;
+  farm_airdrop_share_conservative: number;
+  farm_fee_tier1: number;
+  farm_fee_tier2: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -76,14 +81,19 @@ export const MODEL: ModelConstants = {
   huber_slope_high: -0.15,
   peer_min_category: 3,
   peer_min_with_token: 3,
+  peer_window_days: 365,
   bootstrap_samples: 200,
   calibration_split: 80,
   walk_forward_folds: 5,
   min_cohort_size: 20,
+  farm_airdrop_share: 0.005,
+  farm_airdrop_share_conservative: 0.001,
+  farm_fee_tier1: 4,
+  farm_fee_tier2: 8,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-4-wf-huber-peer-bootstrap-ci';
+export const MODEL_VERSION = 'radar-5-wf-huber-peer-window-bootstrap-ci-pro-rata';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -373,9 +383,15 @@ export function bootstrapRankRange(
   };
 }
 
-/** Peer odds: fraction of category peers that have launched a token. */
-export function peerOdds(proto: SnapshotProtocol, allProtocols: SnapshotProtocol[]): { pct: number; low: number; high: number } {
-  const sameCat = allProtocols.filter(p => p.category === proto.category);
+/** Peer odds: fraction of category peers that have launched a token within the peer window. */
+export function peerOdds(proto: SnapshotProtocol, allProtocols: SnapshotProtocol[], model: ModelConstants = MODEL): { pct: number; low: number; high: number } {
+  const asOf = new Date(proto.listed_at ?? '2020-01-01').getTime();
+  const windowMs = model.peer_window_days * 86_400_000;
+  const sameCat = allProtocols.filter(p =>
+    p.category === proto.category &&
+    p.listed_at !== null &&
+    new Date(p.listed_at).getTime() >= asOf - windowMs
+  );
   const withToken = sameCat.filter(p => p.mcap_usd !== null && p.gecko_id !== null);
   const launched = withToken.length;
   const total = sameCat.length;
@@ -457,26 +473,28 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 }
 
 /** Farm plan with net EV per hour (costed farm verdicts). */
-export function buildFarmPlan(p: SnapshotProtocol, impliedValue: number, age: number | null): { steps: FarmStep[]; net_ev_per_hour: number } {
+export function buildFarmPlan(p: SnapshotProtocol, impliedValue: number, age: number | null, model: ModelConstants = MODEL): { steps: FarmStep[]; net_ev_per_hour: number } {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const action = actionFor(p, capital, chain);
   const steps: FarmStep[] = [
     { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
-    { text: action, cost: `$${capital} of capital and about $${capital >= 150 ? 8 : 4} of gas`, time: '15 minutes to set up' },
+    { text: action, cost: `$${capital} of capital and about $${capital >= 150 ? model.farm_fee_tier2 : model.farm_fee_tier1} of gas`, time: '15 minutes to set up' },
     { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
     { text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`, cost: `the $${capital} stays in the position`, time: `${hold} days` },
     { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
     { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' },
   ];
-  let totalCost = 3 + capital + (capital >= 150 ? 8 : 4);
+  let totalCost = 3 + capital + (capital >= 150 ? model.farm_fee_tier2 : model.farm_fee_tier1);
   let totalTime = 0.1 + 0.25 + 0.17 + hold * 24 + 0.17 + 0.1;
-  // Pro-rata reward: implied value x token odds x airdrop share (conservative 0.1%)
-  const peer = peerOdds(p, [p]);
+  // Pro-rata reward: implied value x token odds x airdrop share (configurable)
+  const peer = peerOdds(p, [p], model);
   const tokenOdds = peer.pct / 100;
-  const airdropShare = 0.001;
-  const totalReward = impliedValue * tokenOdds * airdropShare + impliedValue * 0.0005 + impliedValue * 0.002;
+  const airdropShare = model.farm_airdrop_share;
+  const airdropShareConservative = model.farm_airdrop_share_conservative;
+  // Expected value: (implied * tokenOdds * airdropShare) + (implied * conservative_share) + (implied * 0.002 for other rewards)
+  const totalReward = impliedValue * tokenOdds * airdropShare + impliedValue * airdropShareConservative + impliedValue * 0.002;
   const netEV = totalReward - totalCost;
   const netPerHour = totalTime > 0 ? netEV / totalTime : 0;
   return { steps, net_ev_per_hour: netPerHour };
@@ -510,9 +528,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     const chainDiv = chainDiversityBonus(p.chains);
     const base = CATEGORY_BASE[p.category] ?? 1.2;
     const implied = Math.max(1, Math.round(p.tvl_usd * base * sizeCurve * growth * maturity * chainDiv * peerAnchor));
-    const peer = peerOdds(p, snapshot.protocols);
+    const peer = peerOdds(p, snapshot.protocols, model);
     const rankRange = bootstrapRankRange(p, rankablePreToken, model, snapshot.as_of);
-    const farm = buildFarmPlan(p, implied, age);
+    const farm = buildFarmPlan(p, implied, age, model);
     return { p, implied, growthPct, growth, maturity, age, sizeCurve, peerAnchor, chainDiv, base, peer, rankRange, farm };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
@@ -565,11 +583,11 @@ function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarDat
   let aucPairs = 0;
   let aucConcordant = 0;
   for (const p of test) {
-    const peer = peerOdds(p, snapshot.protocols);
+    const peer = peerOdds(p, snapshot.protocols, model);
     const outcome = (p.mcap_usd !== null && p.gecko_id !== null) ? 1 : 0;
     brierSum += Math.pow(peer.pct / 100 - outcome, 2);
     for (const q of train) {
-      const peerQ = peerOdds(q, snapshot.protocols);
+      const peerQ = peerOdds(q, snapshot.protocols, model);
       const outcomeQ = (q.mcap_usd !== null && q.gecko_id !== null) ? 1 : 0;
       if (outcome !== outcomeQ) {
         aucPairs++;
@@ -639,11 +657,11 @@ function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarDat
       let foldAucPairs = 0;
       let foldAucConcordant = 0;
       for (const p of testCohort) {
-        const peer = peerOdds(p, snapshot.protocols);
+        const peer = peerOdds(p, snapshot.protocols, model);
         const outcome = (p.mcap_usd !== null && p.gecko_id !== null) ? 1 : 0;
         foldBrier += Math.pow(peer.pct / 100 - outcome, 2);
         for (const q of trainCohorts) {
-          const peerQ = peerOdds(q, snapshot.protocols);
+          const peerQ = peerOdds(q, snapshot.protocols, model);
           const outcomeQ = (q.mcap_usd !== null && q.gecko_id !== null) ? 1 : 0;
           if (outcome !== outcomeQ) {
             foldAucPairs++;
