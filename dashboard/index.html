@@ -1,136 +1,15 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Token Radar — Pre-Token Value Intelligence</title>
-  <link rel="stylesheet" href="app.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar: pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <div class="app">
-    <header class="header">
-      <div class="brand">
-        <svg class="logo" viewBox="0 0 32 32" fill="none"><circle cx="16" cy="16" r="14" stroke="currentColor" stroke-width="2"/><path d="M16 6v12M10 16h12" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
-        <span class="title">Token Radar</span>
-        <span class="subtitle">Pre-Token Value Intelligence</span>
-      </div>
-      <div class="stats">
-        <span id="stat-protocols">— protocols</span>
-        <span id="stat-watchlist">— watchlist</span>
-        <span id="stat-updated">Updated —</span>
-      </div>
-    </header>
-
-    <div class="toolbar">
-      <div class="search-wrap">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-        <input type="text" id="search" placeholder="Search name, slug, category…" aria-label="Search protocols">
-      </div>
-      <div class="filters">
-        <select id="filter-category" aria-label="Filter by category">
-          <option value="">All Categories</option>
-        </select>
-        <select id="filter-verdict" aria-label="Filter by farm verdict">
-          <option value="">All Verdicts</option>
-          <option value="profitable">Profitable</option>
-          <option value="marginal">Marginal</option>
-          <option value="avoid">Avoid</option>
-        </select>
-        <select id="sort-by" aria-label="Sort by">
-          <option value="implied">Implied Value ↓</option>
-          <option value="rank">Rank ↑</option>
-          <option value="tvl">TVL ↓</option>
-          <option value="growth">7d Growth ↓</option>
-          <option value="odds">Launch Odds ↓</option>
-          <option value="farm">Farm EV/hr ↓</option>
-        </select>
-        <button id="btn-watchlist" class="btn secondary">Watchlist Only</button>
-        <button id="btn-reset" class="btn ghost">Reset</button>
-      </div>
-    </div>
-
-    <main class="main">
-      <section id="board-view" class="view">
-        <table class="board" role="grid" aria-label="Protocol rankings">
-          <thead>
-            <tr>
-              <th scope="col" data-sort="rank">#</th>
-              <th scope="col" data-sort="name">Protocol</th>
-              <th scope="col" data-sort="category">Category</th>
-              <th scope="col" data-sort="tvl">TVL</th>
-              <th scope="col" data-sort="growth">7d %</th>
-              <th scope="col" data-sort="implied">Implied Value</th>
-              <th scope="col" data-sort="odds">Launch Odds</th>
-              <th scope="col" data-sort="farm">Farm EV/hr</th>
-              <th scope="col" data-sort="verdict">Verdict</th>
-            </tr>
-          </thead>
-          <tbody id="board-body"></tbody>
-        </table>
-        <div class="pagination">
-          <button id="prev-page" class="btn ghost" disabled>← Prev</button>
-          <span id="page-info">Page 1 / 1</span>
-          <button id="next-page" class="btn ghost" disabled>Next →</button>
-        </div>
-      </section>
-
-      <section id="detail-view" class="view hidden" aria-hidden="true">
-        <button id="back-board" class="btn ghost back-btn">← Back to Board</button>
-        <article id="detail-content" class="detail"></article>
-      </section>
-
-      <section id="filtered-view" class="view hidden" aria-hidden="true">
-        <div class="filtered-header">
-          <h2 id="filtered-title">Filtered Results</h2>
-          <button id="back-filtered" class="btn ghost">← Back to Board</button>
-        </div>
-        <table class="board" role="grid" aria-label="Filtered protocols">
-          <thead>
-            <tr>
-              <th scope="col">#</th>
-              <th scope="col">Protocol</th>
-              <th scope="col">Category</th>
-              <th scope="col">TVL</th>
-              <th scope="col">7d %</th>
-              <th scope="col">Implied Value</th>
-              <th scope="col">Launch Odds</th>
-              <th scope="col">Farm EV/hr</th>
-              <th scope="col">Verdict</th>
-            </tr>
-          </thead>
-          <tbody id="filtered-body"></tbody>
-        </table>
-      </section>
-    </main>
-
-    <footer class="footer">
-      <p>Data: DefiLlama (2026-11-14) · Model: Huber size-curve + peer odds + bootstrap CI · Farm: net EV/hr</p>
-    </footer>
-  </div>
-
-  <template id="row-template">
-    <tr class="protocol-row" data-slug="">
-      <td class="col-rank"></td>
-      <td class="col-name">
-        <span class="protocol-name"></span>
-        <span class="protocol-slug"></span>
-      </td>
-      <td class="col-category"></td>
-      <td class="col-tvl"></td>
-      <td class="col-growth"></td>
-      <td class="col-implied">
-        <span class="implied-main"></span>
-        <span class="implied-range"></span>
-      </td>
-      <td class="col-odds">
-        <span class="odds-main"></span>
-        <span class="odds-range"></span>
-      </td>
-      <td class="col-farm"></td>
-      <td class="col-verdict"><span class="verdict-badge"></span></td>
-    </tr>
-  </template>
-
-  <script type="module" src="app.js"></script>
+<a class="skip" href="#board">Skip to the board</a>
+<main id="board" tabindex="-1" aria-busy="true"></main>
+<script src="../data.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
