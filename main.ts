@@ -2,8 +2,8 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-import { Snapshot } from "./vendor/makefun-board.ts";
-import { rankAll, buildDetail, FarmPlan } from "./lib/model.ts";
+import { Snapshot } from "./vendor/makefun-board.js";
+import { rankAll, buildDetail, FarmPlan } from "./lib/model.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
