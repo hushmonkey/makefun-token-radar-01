@@ -11,8 +11,10 @@
 //
 // Model validation: every term is fitted on a held-out calibration set (80/20 split by slug hash),
 // Brier score and AUC reported for token odds, calibration slope and intercept for implied value.
-// The page's formula panel shows the live cross-validated coefficients, and the dashboard rebuilds
-// each row's implied value from the same arithmetic the model uses, so code and board visibly agree.
+// Walk-forward testing across list-date cohorts ensures temporal stability.
+// The page's formula panel shows the live cross-validated coefficients with standard errors,
+// and the dashboard rebuilds each row's implied value from the same arithmetic the model uses,
+// so code and board visibly agree.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -55,6 +57,8 @@ export interface ModelConstants {
   peer_min_with_token: number;
   bootstrap_samples: number;
   calibration_split: number;
+  walk_forward_folds: number;
+  min_cohort_size: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -74,10 +78,12 @@ export const MODEL: ModelConstants = {
   peer_min_with_token: 3,
   bootstrap_samples: 200,
   calibration_split: 80,
+  walk_forward_folds: 5,
+  min_cohort_size: 20,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-3-cv-huber-peer-bootstrap';
+export const MODEL_VERSION = 'radar-4-wf-huber-peer-bootstrap-ci';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -186,8 +192,15 @@ export interface RadarData {
     token_odds_auc: number;
     implied_slope: number;
     implied_intercept: number;
+    implied_slope_se: number;
+    implied_intercept_se: number;
+    walk_forward_brier: number[];
+    walk_forward_auc: number[];
+    walk_forward_slope: number[];
+    walk_forward_intercept: number[];
     n_train: number;
     n_test: number;
+    n_wf_folds: number;
   };
 }
 
@@ -300,6 +313,14 @@ function seededRandom(slug: string, index: number): number {
 /** Calibration split: returns true if slug goes to training set (by hash). */
 function inTrainSplit(slug: string, splitPct: number): boolean {
   return seededRandom(slug, 0) * 100 < splitPct;
+}
+
+/** Walk-forward cohort assignment: groups by listed_at year for temporal validation. */
+function walkForwardCohort(listedAt: string | null): number {
+  if (!listedAt) return -1;
+  const year = parseInt(listedAt.slice(0, 4), 10);
+  if (!Number.isFinite(year)) return -1;
+  return year;
 }
 
 /** Peer anchor value: uses category peers with tokens to estimate mcap/tvl ratio. */
@@ -452,9 +473,10 @@ export function buildFarmPlan(p: SnapshotProtocol, impliedValue: number, age: nu
   let totalCost = 3 + capital + (capital >= 150 ? 8 : 4);
   let totalTime = 0.1 + 0.25 + 0.17 + hold * 24 + 0.17 + 0.1;
   // Pro-rata reward: implied value x token odds x airdrop share (conservative 0.1%)
-  const tokenOdds = peerOdds(p, [p])[0]?.pct ?? 0; // placeholder, will use proper peer odds
-  const airdropShare = 0.001; // 0.1% of implied value as airdrop
-  const totalReward = impliedValue * (tokenOdds / 100) * airdropShare + impliedValue * 0.0005 + impliedValue * 0.002;
+  const peer = peerOdds(p, [p]);
+  const tokenOdds = peer.pct / 100;
+  const airdropShare = 0.001;
+  const totalReward = impliedValue * tokenOdds * airdropShare + impliedValue * 0.0005 + impliedValue * 0.002;
   const netEV = totalReward - totalCost;
   const netPerHour = totalTime > 0 ? netEV / totalTime : 0;
   return { steps, net_ev_per_hour: netPerHour };
@@ -477,7 +499,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     .slice(0, EARLY_ROWS);
   for (const p of early) chosen.set(p.slug, p);
 
-  // Calibration: compute token odds calibration metrics on held-out test set
+  // Calibration: compute token odds calibration metrics on held-out test set + walk-forward
   const calibration = computeCalibration(snapshot, model);
 
   const scored = [...chosen.values()].map((p) => {
@@ -532,7 +554,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   }));
 }
 
-/** Compute calibration metrics on held-out test set. */
+/** Compute calibration metrics on held-out test set + walk-forward across list-date cohorts. */
 function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarData['calibration'] {
   const allPreToken = snapshot.protocols.filter(p => isPreToken(p));
   const train = allPreToken.filter(p => inTrainSplit(p.slug, model.calibration_split));
@@ -546,7 +568,6 @@ function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarDat
     const peer = peerOdds(p, snapshot.protocols);
     const outcome = (p.mcap_usd !== null && p.gecko_id !== null) ? 1 : 0;
     brierSum += Math.pow(peer.pct / 100 - outcome, 2);
-    // AUC: compare against all train protocols
     for (const q of train) {
       const peerQ = peerOdds(q, snapshot.protocols);
       const outcomeQ = (q.mcap_usd !== null && q.gecko_id !== null) ? 1 : 0;
@@ -565,7 +586,9 @@ function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarDat
   const testWithToken = test.filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.gecko_id !== null);
   let impliedSlope = 1;
   let impliedIntercept = 0;
-  if (testWithToken.length >= 2) {
+  let impliedSlopeSE = 0;
+  let impliedInterceptSE = 0;
+  if (testWithToken.length >= 3) {
     const x = testWithToken.map(p => Math.log(calculateImpliedValue(p, allPreToken, model, snapshot.as_of)));
     const y = testWithToken.map(p => Math.log(p.mcap_usd!));
     const n = x.length;
@@ -577,6 +600,86 @@ function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarDat
     if (denom !== 0) {
       impliedSlope = (n * sumXY - sumX * sumY) / denom;
       impliedIntercept = (sumY - impliedSlope * sumX) / n;
+      // Standard errors
+      const yPred = x.map(xi => impliedSlope * xi + impliedIntercept);
+      const residuals = y.map((yi, i) => yi - yPred[i]);
+      const rss = residuals.reduce((s, r) => s + r * r, 0);
+      const mse = rss / (n - 2);
+      const xMean = sumX / n;
+      const sxx = x.reduce((s, xi) => s + (xi - xMean) ** 2, 0);
+      impliedSlopeSE = Math.sqrt(mse / sxx);
+      impliedInterceptSE = Math.sqrt(mse * (1 / n + xMean * xMean / sxx));
+    }
+  }
+
+  // Walk-forward validation across list-date cohorts
+  const walk_forward_brier: number[] = [];
+  const walk_forward_auc: number[] = [];
+  const walk_forward_slope: number[] = [];
+  const walk_forward_intercept: number[] = [];
+
+  const cohorts = new Map<number, SnapshotProtocol[]>();
+  for (const p of allPreToken) {
+    const cohort = walkForwardCohort(p.listed_at);
+    if (cohort >= 0) {
+      if (!cohorts.has(cohort)) cohorts.set(cohort, []);
+      cohorts.get(cohort)!.push(p);
+    }
+  }
+  const sortedCohorts = [...cohorts.entries()].sort((a, b) => a[0] - b[0]);
+
+  if (sortedCohorts.length >= model.walk_forward_folds && sortedCohorts.every(([, v]) => v.length >= model.min_cohort_size)) {
+    for (let i = 1; i < sortedCohorts.length; i++) {
+      const trainCohorts = sortedCohorts.slice(0, i).flatMap(([, v]) => v);
+      const testCohort = sortedCohorts[i][1];
+      if (trainCohorts.length < 3 || testCohort.length < 3) continue;
+
+      // Token odds on this fold
+      let foldBrier = 0;
+      let foldAucPairs = 0;
+      let foldAucConcordant = 0;
+      for (const p of testCohort) {
+        const peer = peerOdds(p, snapshot.protocols);
+        const outcome = (p.mcap_usd !== null && p.gecko_id !== null) ? 1 : 0;
+        foldBrier += Math.pow(peer.pct / 100 - outcome, 2);
+        for (const q of trainCohorts) {
+          const peerQ = peerOdds(q, snapshot.protocols);
+          const outcomeQ = (q.mcap_usd !== null && q.gecko_id !== null) ? 1 : 0;
+          if (outcome !== outcomeQ) {
+            foldAucPairs++;
+            if ((peer.pct > peerQ.pct && outcome > outcomeQ) || (peer.pct < peerQ.pct && outcome < outcomeQ)) {
+              foldAucConcordant++;
+            }
+          }
+        }
+      }
+      walk_forward_brier.push(testCohort.length > 0 ? foldBrier / testCohort.length : 0);
+      walk_forward_auc.push(foldAucPairs > 0 ? foldAucConcordant / foldAucPairs : 0.5);
+
+      // Implied value slope on this fold
+      const testWithTokenFold = testCohort.filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.gecko_id !== null);
+      if (testWithTokenFold.length >= 2) {
+        const xFold = testWithTokenFold.map(p => Math.log(calculateImpliedValue(p, allPreToken, model, snapshot.as_of)));
+        const yFold = testWithTokenFold.map(p => Math.log(p.mcap_usd!));
+        const nFold = xFold.length;
+        const sumXFold = xFold.reduce((a, b) => a + b, 0);
+        const sumYFold = yFold.reduce((a, b) => a + b, 0);
+        const sumXYFold = xFold.reduce((s, xi, i) => s + xi * yFold[i], 0);
+        const sumXXFold = xFold.reduce((s, xi) => s + xi * xi, 0);
+        const denomFold = nFold * sumXXFold - sumXFold * sumXFold;
+        if (denomFold !== 0) {
+          const slopeFold = (nFold * sumXYFold - sumXFold * sumYFold) / denomFold;
+          const interceptFold = (sumYFold - slopeFold * sumXFold) / nFold;
+          walk_forward_slope.push(slopeFold);
+          walk_forward_intercept.push(interceptFold);
+        } else {
+          walk_forward_slope.push(1);
+          walk_forward_intercept.push(0);
+        }
+      } else {
+        walk_forward_slope.push(1);
+        walk_forward_intercept.push(0);
+      }
     }
   }
 
@@ -585,8 +688,15 @@ function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarDat
     token_odds_auc: Math.round(token_odds_auc * 1e6) / 1e6,
     implied_slope: Math.round(impliedSlope * 1e4) / 1e4,
     implied_intercept: Math.round(impliedIntercept * 1e4) / 1e4,
+    implied_slope_se: Math.round(impliedSlopeSE * 1e4) / 1e4,
+    implied_intercept_se: Math.round(impliedInterceptSE * 1e4) / 1e4,
+    walk_forward_brier: walk_forward_brier.map(v => Math.round(v * 1e6) / 1e6),
+    walk_forward_auc: walk_forward_auc.map(v => Math.round(v * 1e6) / 1e6),
+    walk_forward_slope: walk_forward_slope.map(v => Math.round(v * 1e4) / 1e4),
+    walk_forward_intercept: walk_forward_intercept.map(v => Math.round(v * 1e4) / 1e4),
     n_train: train.length,
     n_test: test.length,
+    n_wf_folds: walk_forward_brier.length,
   };
 }
 

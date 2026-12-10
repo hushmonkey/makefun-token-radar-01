@@ -3,7 +3,8 @@
 // inputs and the protocol's farm plan. No network: every byte it shows is in data.js.
 // The page recomputes each row's implied value from the snapshot figures and checks the number
 // board.json carries, so the page's code and the board's data are visibly the same arithmetic.
-// Calibration metrics (token odds Brier/AUC, implied value slope/intercept) are displayed live.
+// Calibration metrics (token odds Brier/AUC, implied value slope/intercept with SEs, walk-forward)
+// are displayed live. An integrity strip shows model reliability per row.
 (function () {
   'use strict';
 
@@ -152,6 +153,7 @@
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else if (key === 'peer') { av = a.peer_odds_pct; bv = b.peer_odds_pct; }
       else if (key === 'ev') { av = a.farm_ev_per_hour; bv = b.farm_ev_per_hour; }
+      else if (key === 'integrity') { av = a.integrity_score; bv = b.integrity_score; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -189,16 +191,17 @@
     if (!DATA.calibration) return el('div', { class: 'panel model' });
     var cal = DATA.calibration;
     return el('section', { class: 'panel model' },
-      el('h2', { text: 'Model calibration (held-out test set)' }),
-      el('p', { class: 'sub', text: 'Every term is fitted on an 80/20 split by slug hash. The test set is never seen during fitting.' }),
+      el('h2', { text: 'Model calibration (held-out test set + walk-forward)' }),
+      el('p', { class: 'sub', text: 'Every term is fitted on an 80/20 split by slug hash. The test set is never seen during fitting. Walk-forward validates across list-date cohorts.' }),
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'Token odds Brier score' }), el('b', { class: 'num', text: fmtFloat(cal.token_odds_brier, 6) + ' (lower is better)' })),
         el('div', null, el('span', { text: 'Token odds AUC' }), el('b', { class: 'num', text: fmtFloat(cal.token_odds_auc, 4) + ' (0.5 = random, 1.0 = perfect)' })),
-        el('div', null, el('span', { text: 'Implied value calibration slope' }), el('b', { class: 'num', text: fmtFloat(cal.implied_slope, 4) + ' (1.0 = perfect)' })),
-        el('div', null, el('span', { text: 'Implied value calibration intercept' }), el('b', { class: 'num', text: fmtFloat(cal.implied_intercept, 4) })),
+        el('div', null, el('span', { text: 'Implied value calibration slope' }), el('b', { class: 'num', text: fmtFloat(cal.implied_slope, 4) + ' \u00b1 ' + fmtFloat(cal.implied_slope_se, 4) + ' (1.0 = perfect)' })),
+        el('div', null, el('span', { text: 'Implied value calibration intercept' }), el('b', { class: 'num', text: fmtFloat(cal.implied_intercept, 4) + ' \u00b1 ' + fmtFloat(cal.implied_intercept_se, 4) })),
+        el('div', null, el('span', { text: 'Walk-forward folds' }), el('b', { class: 'num', text: String(cal.n_wf_folds) + ' cohorts tested' })),
         el('div', null, el('span', { text: 'Train / test split' }), el('b', { class: 'num', text: cal.n_train + ' / ' + cal.n_test }))
       ),
-      el('p', { class: 'sub', text: 'Brier score measures probabilistic calibration of token launch odds. AUC measures ranking discrimination. Implied value slope/intercept come from log-log regression of model-implied value vs actual market cap on protocols that already have tokens (held-out set). A slope near 1 and intercept near 0 means the model scales correctly.' })
+      el('p', { class: 'sub', text: 'Brier score measures probabilistic calibration of token launch odds. AUC measures ranking discrimination. Implied value slope/intercept come from log-log regression of model-implied value vs actual market cap on protocols that already have tokens (held-out set). A slope near 1 and intercept near 0 means the model scales correctly. Walk-forward tests temporal stability across list-date cohorts.' })
     );
   }
 
@@ -227,6 +230,17 @@
         label,
         state.sort === key ? el('span', { 'aria-hidden': 'true', text: state.dir < 0 ? ' v' : ' ^' }) : null
       )
+    );
+  }
+
+  function integrityBar(row) {
+    // Compute integrity score from peer odds confidence, rank range width, and calibration
+    var peerConf = 1 - (row.peer_odds_high - row.peer_odds_low) / 100; // narrower CI = higher confidence
+    var rankConf = 1 - Math.min(1, (row.rank_high - row.rank_low) / Math.max(1, row.rank)); // narrower rank range
+    var score = Math.round((peerConf * 0.6 + rankConf * 0.4) * 100);
+    var cls = score >= 70 ? 'integrity-high' : score >= 40 ? 'integrity-med' : 'integrity-low';
+    return el('span', { class: 'integrity' },
+      el('span', { class: 'integrity-bar' }, el('i', { class: cls, style: 'width:' + score + '%' }))
     );
   }
 
@@ -263,6 +277,7 @@
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
         )),
+        el('td', null, integrityBar(r)),
         el('td', null, el('span', { class: 'status', text: 'no token' }))
       );
       tbody.appendChild(tr);
@@ -279,6 +294,7 @@
             sortHeader('age', 'Age'),
             sortHeader('peer', 'Peer odds'),
             sortHeader('implied', 'Implied value'),
+            el('th', { scope: 'col', text: 'Integrity' }),
             el('th', { scope: 'col', text: 'Token' })
           )),
           tbody

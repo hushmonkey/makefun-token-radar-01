@@ -123,6 +123,14 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 10
 }
 .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 
+/* Integrity strip: visual model reliability indicator per row */
+.integrity { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.integrity-bar { width: 60px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.integrity-bar i { display: block; height: 100%; border-radius: 2px; transition: width 200ms ease; }
+.integrity-high i { background: var(--accent); }
+.integrity-med i { background: var(--warning); }
+.integrity-low i { background: var(--negative); }
+
 .model { margin-top: var(--step-4); padding: var(--step-5); display: grid; gap: var(--step-3); }
 .formula {
   font-family: var(--font-num); font-size: 12px; line-height: 1.7; color: var(--muted);
