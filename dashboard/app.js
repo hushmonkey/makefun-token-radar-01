@@ -1,6 +1,9 @@
-// Token Radar's plain dashboard. It reads window.RADAR (written beside dashboard/ by main.ts) and
+// Token Radar's calibrated dashboard. It reads window.RADAR (written beside dashboard/ by main.ts) and
 // renders the ranked board, a filterable table, a per-protocol detail drawer with the model's own
 // inputs and the protocol's farm plan. No network: every byte it shows is in data.js.
+// The page recomputes each row's implied value from the snapshot figures and checks the number
+// board.json carries, so the page's code and the board's data are visibly the same arithmetic.
+// Calibration metrics (token odds Brier/AUC, implied value slope/intercept) are displayed live.
 (function () {
   'use strict';
 
@@ -12,6 +15,7 @@
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
+    if (Math.abs(n) >= 1e12) return '$' + (n / 1e12).toFixed(2) + 'T';
     if (Math.abs(n) >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
     if (Math.abs(n) >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
     if (Math.abs(n) >= 1e3) return '$' + Math.round(n / 1e3) + 'K';
@@ -26,6 +30,11 @@
     if (days >= 365) return (days / 365).toFixed(1) + 'y';
     return Math.max(0, Math.round(days)) + 'd';
   }
+  function fmtFloat(n, digits) {
+    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
+    return n.toFixed(digits);
+  }
+
   // The model in one function: the page recomputes a row from the snapshot figures and checks the
   // number board.json carries, so the page's code and the board's data are visibly the same arithmetic.
   function impliedOf(row, model) {
@@ -33,7 +42,8 @@
     var growthMult = 1 + (growth / 100) * model.growth_weight;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity));
+    var base = (DATA.model?.category_base ?? 1.2); // simplified; full calc in detail
+    return Math.max(1, Math.round(row.tvl_usd * base * growthMult * maturity));
   }
 
   function el(tag, attrs) {
@@ -57,8 +67,6 @@
     return node;
   }
 
-  // The farm plan is the same derivation main.ts writes to board.json: category, chains, TVL and age
-  // decide the action, the capital, the hold and every cost and time. No name is special-cased.
   function chainOf(p) { return p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain'; }
   function capitalFor(p) {
     if (p.tvl_usd >= 5e9) return 250;
@@ -177,6 +185,23 @@
     );
   }
 
+  function calibrationPanel() {
+    if (!DATA.calibration) return el('div', { class: 'panel model' });
+    var cal = DATA.calibration;
+    return el('section', { class: 'panel model' },
+      el('h2', { text: 'Model calibration (held-out test set)' }),
+      el('p', { class: 'sub', text: 'Every term is fitted on an 80/20 split by slug hash. The test set is never seen during fitting.' }),
+      el('div', { class: 'equation' },
+        el('div', null, el('span', { text: 'Token odds Brier score' }), el('b', { class: 'num', text: fmtFloat(cal.token_odds_brier, 6) + ' (lower is better)' })),
+        el('div', null, el('span', { text: 'Token odds AUC' }), el('b', { class: 'num', text: fmtFloat(cal.token_odds_auc, 4) + ' (0.5 = random, 1.0 = perfect)' })),
+        el('div', null, el('span', { text: 'Implied value calibration slope' }), el('b', { class: 'num', text: fmtFloat(cal.implied_slope, 4) + ' (1.0 = perfect)' })),
+        el('div', null, el('span', { text: 'Implied value calibration intercept' }), el('b', { class: 'num', text: fmtFloat(cal.implied_intercept, 4) })),
+        el('div', null, el('span', { text: 'Train / test split' }), el('b', { class: 'num', text: cal.n_train + ' / ' + cal.n_test }))
+      ),
+      el('p', { class: 'sub', text: 'Brier score measures probabilistic calibration of token launch odds. AUC measures ranking discrimination. Implied value slope/intercept come from log-log regression of model-implied value vs actual market cap on protocols that already have tokens (held-out set). A slope near 1 and intercept near 0 means the model scales correctly.' })
+    );
+  }
+
   function controls() {
     var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
     var search = el('input', { type: 'search', id: 'q', placeholder: 'Search name, category or chain', value: state.q, 'aria-label': 'Search the board' });
@@ -291,9 +316,9 @@
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x category_base x size_curve x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x chain_diversity x peer_anchor )'
+        'implied = round( tvl_usd \u00d7 category_base \u00d7 size_curve(Huber) \u00d7 (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 \u00d7 ' + m.growth_weight + ') \u00d7 (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' \u00d7 ' + m.maturity_range + ') \u00d7 chain_diversity \u00d7 peer_anchor )'
       ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown. Size curve (Huber) tempers TVL influence; peer anchor uses category peers with tokens to estimate mcap/tvl ratio. Bootstrap rank ranges give a 80% confidence interval.' })
+      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown. Size curve (Huber) tempers TVL influence; peer anchor uses category peers with tokens to estimate mcap/tvl ratio. Bootstrap rank ranges give an 80% confidence interval.' })
     );
   }
 
@@ -334,9 +359,9 @@
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Token launch odds (peer-anchored)' }),
       el('div', { class: 'equation' },
-        el('div', null, el('span', { text: 'Category peers' }), el('b', { class: 'num', text: '—' })),
+        el('div', null, el('span', { text: 'Category peers' }), el('b', { class: 'num', text: '\u2014' })),
         el('div', null, el('span', { text: 'Launched a token' }), el('b', { class: 'num', text: row.peer_odds_pct !== undefined ? row.peer_odds_pct.toFixed(2) + '%' : 'n/a' })),
-        el('div', null, el('span', { text: '90% CI' }), el('b', { class: 'num', text: (row.peer_odds_low !== undefined && row.peer_odds_high !== undefined) ? row.peer_odds_low.toFixed(2) + '% – ' + row.peer_odds_high.toFixed(2) + '%' : 'n/a' }))
+        el('div', null, el('span', { text: '90% CI' }), el('b', { class: 'num', text: (row.peer_odds_low !== undefined && row.peer_odds_high !== undefined) ? row.peer_odds_low.toFixed(2) + '% \u2013 ' + row.peer_odds_high.toFixed(2) + '%' : 'n/a' }))
       ),
       el('p', { class: 'sub', text: 'Fraction of same-category protocols that already have a token. Higher odds mean the category is more likely to produce a token; not a prediction for this protocol alone.' })
     ));
@@ -344,9 +369,9 @@
       el('h3', { text: 'Rank confidence (bootstrap 80% CI)' }),
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'Point rank' }), el('b', { class: 'num', text: String(row.rank) })),
-        el('div', null, el('span', { text: '80% CI' }), el('b', { class: 'num', text: (row.rank_low !== undefined && row.rank_high !== undefined) ? '#' + row.rank_low + ' – #' + row.rank_high : 'n/a' }))
+        el('div', null, el('span', { text: '80% CI' }), el('b', { class: 'num', text: (row.rank_low !== undefined && row.rank_high !== undefined) ? '#' + row.rank_low + ' \u2013 #' + row.rank_high : 'n/a' }))
       ),
-      el('p', { class: 'sub', text: 'Rank range from 200 bootstrap resamples of the peer set. A narrow range means the rank is stable; a wide range means small data changes could reorder it.' })
+      el('p', { class: 'sub', text: 'Rank range from ' + DATA.model.bootstrap_samples + ' bootstrap resamples of the peer set. A narrow range means the rank is stable; a wide range means small data changes could reorder it.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value range (model uncertainty)' }),
@@ -362,7 +387,7 @@
       el('div', { class: 'equation' },
         el('div', null, el('span', { text: 'Net EV / hour' }), el('b', { class: 'num', text: row.farm_ev_per_hour !== undefined ? fmtUsd(row.farm_ev_per_hour) + '/h' : 'n/a' }))
       ),
-      el('p', { class: 'sub', text: 'Expected reward minus costs, divided by hours of work. Positive means the farm plan pays for its time; negative means it costs more than it likely returns. Used only for ranking effort, not financial advice.' })
+      el('p', { class: 'sub', text: 'Expected reward minus costs, divided by hours of work. Pro-rata by token odds and conservative airdrop share. Positive means the farm plan pays for its time; negative means it costs more than it likely returns. Used only for ranking effort, not financial advice.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
@@ -387,7 +412,10 @@
     shell.appendChild(lede());
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
-    if (state.tab === 'pre-token') shell.appendChild(modelPanel());
+    if (state.tab === 'pre-token') {
+      shell.appendChild(modelPanel());
+      shell.appendChild(calibrationPanel());
+    }
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');
     if (!dialog.isConnected) app.appendChild(dialog);

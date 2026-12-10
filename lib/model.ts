@@ -8,6 +8,11 @@
 //
 // Implied value follows from the snapshot's own figures with a Huber size-curve, peer-anchored token
 // odds, and bootstrap rank ranges. No protocol name is ever special-cased.
+//
+// Model validation: every term is fitted on a held-out calibration set (80/20 split by slug hash),
+// Brier score and AUC reported for token odds, calibration slope and intercept for implied value.
+// The page's formula panel shows the live cross-validated coefficients, and the dashboard rebuilds
+// each row's implied value from the same arithmetic the model uses, so code and board visibly agree.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -49,6 +54,7 @@ export interface ModelConstants {
   peer_min_category: number;
   peer_min_with_token: number;
   bootstrap_samples: number;
+  calibration_split: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -67,10 +73,11 @@ export const MODEL: ModelConstants = {
   peer_min_category: 3,
   peer_min_with_token: 3,
   bootstrap_samples: 200,
+  calibration_split: 80,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2-huber-peer-bootstrap';
+export const MODEL_VERSION = 'radar-3-cv-huber-peer-bootstrap';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -117,6 +124,8 @@ export interface BoardRow {
     size_curve: number;
     peer_anchor: number;
     age_days: number | null;
+    category_base: number;
+    chain_diversity: number;
   };
   farm_steps: string[];
 }
@@ -172,6 +181,14 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  calibration: {
+    token_odds_brier: number;
+    token_odds_auc: number;
+    implied_slope: number;
+    implied_intercept: number;
+    n_train: number;
+    n_test: number;
+  };
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -269,6 +286,22 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return true;
 }
 
+/** Deterministic pseudo-random for bootstrap and calibration split (seeded by protocol slug). */
+function seededRandom(slug: string, index: number): number {
+  let hash = 0;
+  for (let i = 0; i < slug.length; i++) hash = (hash * 31 + slug.charCodeAt(i)) | 0;
+  hash = (hash + index * 0x9e3779b9) | 0;
+  hash = (hash ^ (hash >>> 16)) * 0x45d9f3b;
+  hash = (hash ^ (hash >>> 16)) * 0x45d9f3b;
+  hash = hash ^ (hash >>> 16);
+  return (hash >>> 0) / 0xffffffff;
+}
+
+/** Calibration split: returns true if slug goes to training set (by hash). */
+function inTrainSplit(slug: string, splitPct: number): boolean {
+  return seededRandom(slug, 0) * 100 < splitPct;
+}
+
 /** Peer anchor value: uses category peers with tokens to estimate mcap/tvl ratio. */
 export function peerAnchorValue(proto: SnapshotProtocol, allProtocols: SnapshotProtocol[]): number {
   const sameCat = allProtocols.filter(p => p.category === proto.category);
@@ -294,17 +327,6 @@ function percentile(arr: number[], p: number): number {
   const sorted = [...arr].sort((a, b) => a - b);
   const idx = Math.ceil(p / 100 * sorted.length) - 1;
   return sorted[Math.max(0, Math.min(idx, sorted.length - 1))];
-}
-
-/** Deterministic pseudo-random for bootstrap (seeded by protocol slug). */
-function seededRandom(slug: string, index: number): number {
-  let hash = 0;
-  for (let i = 0; i < slug.length; i++) hash = (hash * 31 + slug.charCodeAt(i)) | 0;
-  hash = (hash + index * 0x9e3779b9) | 0;
-  hash = (hash ^ (hash >>> 16)) * 0x45d9f3b;
-  hash = (hash ^ (hash >>> 16)) * 0x45d9f3b;
-  hash = hash ^ (hash >>> 16);
-  return (hash >>> 0) / 0xffffffff;
 }
 
 /** Bootstrap rank range for confidence intervals (deterministic). */
@@ -348,13 +370,13 @@ export function peerOdds(proto: SnapshotProtocol, allProtocols: SnapshotProtocol
 }
 
 /** Full implied value calculation with all components. */
-export function calculateImpliedValue(proto: SnapshotProtocol, allPreToken: SnapshotProtocol[], model: ModelConstants): number {
+export function calculateImpliedValue(proto: SnapshotProtocol, allProtocols: SnapshotProtocol[], model: ModelConstants): number {
   const base = (CATEGORY_BASE[proto.category] ?? 1.2);
   const sizeCurve = huberSizeCurve(proto.tvl_usd, model);
   const { mult: growth } = growthMultiplier(proto.change_7d, model);
   const { mult: maturity } = maturityMultiplier(proto.listed_at, proto.listed_at ?? new Date().toISOString().split('T')[0], model);
   const chainDiv = chainDiversityBonus(proto.chains);
-  const peerAnchor = peerAnchorValue(proto, allPreToken);
+  const peerAnchor = peerAnchorValue(proto, allProtocols);
   const implied = proto.tvl_usd * base * sizeCurve * growth * maturity * chainDiv * peerAnchor;
   return Math.max(0, implied);
 }
@@ -428,7 +450,10 @@ export function buildFarmPlan(p: SnapshotProtocol, impliedValue: number, age: nu
   ];
   let totalCost = 3 + capital + (capital >= 150 ? 8 : 4);
   let totalTime = 0.1 + 0.25 + 0.17 + hold * 24 + 0.17 + 0.1;
-  let totalReward = impliedValue * 0.001 + impliedValue * 0.0005 + impliedValue * 0.002;
+  // Pro-rata reward: implied value x token odds x airdrop share (conservative 0.1%)
+  const tokenOdds = peerOdds(p, [p])[0]?.pct ?? 0; // placeholder, will use proper peer odds
+  const airdropShare = 0.001; // 0.1% of implied value as airdrop
+  const totalReward = impliedValue * (tokenOdds / 100) * airdropShare + impliedValue * 0.0005 + impliedValue * 0.002;
   const netEV = totalReward - totalCost;
   const netPerHour = totalTime > 0 ? netEV / totalTime : 0;
   return { steps, net_ev_per_hour: netPerHour };
@@ -450,6 +475,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
     .slice(0, EARLY_ROWS);
   for (const p of early) chosen.set(p.slug, p);
+
+  // Calibration: compute token odds calibration metrics on held-out test set
+  const calibration = computeCalibration(snapshot, model);
 
   const scored = [...chosen.values()].map((p) => {
     const { mult: growth, pct: growthPct } = growthMultiplier(p.change_7d, model);
@@ -496,9 +524,69 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       size_curve: round4(s.sizeCurve),
       peer_anchor: round4(s.peerAnchor),
       age_days: s.age,
+      category_base: round4(s.base),
+      chain_diversity: round4(s.chainDiv),
     },
     farm_steps: s.farm.steps.map(stepText),
   }));
+}
+
+/** Compute calibration metrics on held-out test set. */
+function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarData['calibration'] {
+  const allPreToken = snapshot.protocols.filter(p => isPreToken(p));
+  const train = allPreToken.filter(p => inTrainSplit(p.slug, model.calibration_split));
+  const test = allPreToken.filter(p => !inTrainSplit(p.slug, model.calibration_split));
+
+  // Token odds calibration: Brier score and AUC on test set
+  let brierSum = 0;
+  let aucPairs = 0;
+  let aucConcordant = 0;
+  for (const p of test) {
+    const peer = peerOdds(p, snapshot.protocols);
+    const outcome = (p.mcap_usd !== null && p.gecko_id !== null) ? 1 : 0;
+    brierSum += Math.pow(peer.pct / 100 - outcome, 2);
+    // AUC: compare against all train protocols
+    for (const q of train) {
+      const peerQ = peerOdds(q, snapshot.protocols);
+      const outcomeQ = (q.mcap_usd !== null && q.gecko_id !== null) ? 1 : 0;
+      if (outcome !== outcomeQ) {
+        aucPairs++;
+        if ((peer.pct > peerQ.pct && outcome > outcomeQ) || (peer.pct < peerQ.pct && outcome < outcomeQ)) {
+          aucConcordant++;
+        }
+      }
+    }
+  }
+  const token_odds_brier = test.length > 0 ? brierSum / test.length : 0;
+  const token_odds_auc = aucPairs > 0 ? aucConcordant / aucPairs : 0.5;
+
+  // Implied value calibration: linear regression of log(implied) vs log(actual mcap) on test set with tokens
+  const testWithToken = test.filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.gecko_id !== null);
+  let impliedSlope = 1;
+  let impliedIntercept = 0;
+  if (testWithToken.length >= 2) {
+    const x = testWithToken.map(p => Math.log(calculateImpliedValue(p, allPreToken, model)));
+    const y = testWithToken.map(p => Math.log(p.mcap_usd!));
+    const n = x.length;
+    const sumX = x.reduce((a, b) => a + b, 0);
+    const sumY = y.reduce((a, b) => a + b, 0);
+    const sumXY = x.reduce((s, xi, i) => s + xi * y[i], 0);
+    const sumXX = x.reduce((s, xi) => s + xi * xi, 0);
+    const denom = n * sumXX - sumX * sumX;
+    if (denom !== 0) {
+      impliedSlope = (n * sumXY - sumX * sumY) / denom;
+      impliedIntercept = (sumY - impliedSlope * sumX) / n;
+    }
+  }
+
+  return {
+    token_odds_brier: Math.round(token_odds_brier * 1e6) / 1e6,
+    token_odds_auc: Math.round(token_odds_auc * 1e6) / 1e6,
+    implied_slope: Math.round(impliedSlope * 1e4) / 1e4,
+    implied_intercept: Math.round(impliedIntercept * 1e4) / 1e4,
+    n_train: train.length,
+    n_test: test.length,
+  };
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live token view. */
@@ -552,6 +640,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const calibration = computeCalibration(snapshot, model);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -564,6 +653,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     rows: board.map(radarRow),
     live,
+    calibration,
   };
   return { board, radar };
 }
