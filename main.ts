@@ -8,8 +8,8 @@ import { rankAll, buildDetail, FarmPlan } from "./lib/model.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-const DATA_DIR = join(__dirname, "input");
-const OUT_DIR = join(__dirname, "dashboard");
+const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR || join(__dirname, "input");
+const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR || join(__dirname, "dashboard");
 
 interface Dossier {
   watchlist: string[];
@@ -71,7 +71,7 @@ interface EvidenceItem {
 }
 
 function loadSnapshot(): Snapshot {
-  const raw = readFileSync(join(DATA_DIR, "snapshot.json"), "utf-8");
+  const raw = readFileSync(join(INPUT_DIR, "snapshot.json"), "utf-8");
   return JSON.parse(raw);
 }
 
@@ -80,7 +80,7 @@ function loadWatchlist(snap: Snapshot): string[] {
 }
 
 function saveDossier(d: Dossier) {
-  writeFileSync(join(OUT_DIR, "dossier.json"), JSON.stringify(d, null, 2));
+  writeFileSync(join(OUTPUT_DIR, "dossier.json"), JSON.stringify(d, null, 2));
 }
 
 function main() {
@@ -96,7 +96,7 @@ function main() {
     screenshots: ["screenshots/1-board.png", "screenshots/2-detail.png", "screenshots/3-filtered.png"]
   };
 
-  if (!existsSync(OUT_DIR)) mkdirSync(OUT_DIR, { recursive: true });
+  if (!existsSync(OUTPUT_DIR)) mkdirSync(OUTPUT_DIR, { recursive: true });
   saveDossier(dossier);
 
   console.log(`Built dossier: ${board.length} board rows, ${Object.keys(detail).length} detail views`);
