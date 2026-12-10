@@ -296,7 +296,18 @@ function percentile(arr: number[], p: number): number {
   return sorted[Math.max(0, Math.min(idx, sorted.length - 1))];
 }
 
-/** Bootstrap rank range for confidence intervals. */
+/** Deterministic pseudo-random for bootstrap (seeded by protocol slug). */
+function seededRandom(slug: string, index: number): number {
+  let hash = 0;
+  for (let i = 0; i < slug.length; i++) hash = (hash * 31 + slug.charCodeAt(i)) | 0;
+  hash = (hash + index * 0x9e3779b9) | 0;
+  hash = (hash ^ (hash >>> 16)) * 0x45d9f3b;
+  hash = (hash ^ (hash >>> 16)) * 0x45d9f3b;
+  hash = hash ^ (hash >>> 16);
+  return (hash >>> 0) / 0xffffffff;
+}
+
+/** Bootstrap rank range for confidence intervals (deterministic). */
 export function bootstrapRankRange(
   proto: SnapshotProtocol,
   allPreToken: SnapshotProtocol[],
@@ -307,7 +318,7 @@ export function bootstrapRankRange(
   const baseRank = values.filter(v => v > baseVal).length + 1;
   const ranks: number[] = [];
   for (let i = 0; i < model.bootstrap_samples; i++) {
-    const sample = allPreToken.map(() => allPreToken[Math.floor(Math.random() * allPreToken.length)]);
+    const sample = allPreToken.map(() => allPreToken[Math.floor(seededRandom(proto.slug, i) * allPreToken.length)]);
     const sampleVals = sample.map(p => calculateImpliedValue(p, allPreToken, model));
     const rank = sampleVals.filter(v => v > baseVal).length + 1;
     ranks.push(rank);
