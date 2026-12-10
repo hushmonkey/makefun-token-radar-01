@@ -242,9 +242,9 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 export function huberSizeCurve(tvl: number, model: ModelConstants): number {
   const logTVL = Math.log10(Math.max(tvl, 1));
   const { huber_knee_low, huber_knee_high, huber_slope_low, huber_slope_high } = model;
-  if (logTVL <= huber_knee_low) return 1.0 + huber_slope_low * (logTVL - huber_knee_low);
+  if (logTVL <= huber_knee_low) return Math.max(0.1, 1.0 + huber_slope_low * (logTVL - huber_knee_low));
   if (logTVL <= huber_knee_high) return 1.0;
-  return 1.0 + huber_slope_high * (logTVL - huber_knee_high);
+  return Math.max(0.1, 1.0 + huber_slope_high * (logTVL - huber_knee_high));
 }
 
 /** Growth multiplier from 7d TVL change, clamped to floor/cap. */
@@ -333,15 +333,16 @@ function percentile(arr: number[], p: number): number {
 export function bootstrapRankRange(
   proto: SnapshotProtocol,
   allPreToken: SnapshotProtocol[],
-  model: ModelConstants
+  model: ModelConstants,
+  asOf: string
 ): { low: number; high: number } {
-  const baseVal = calculateImpliedValue(proto, allPreToken, model);
-  const values = allPreToken.map(p => calculateImpliedValue(p, allPreToken, model));
+  const baseVal = calculateImpliedValue(proto, allPreToken, model, asOf);
+  const values = allPreToken.map(p => calculateImpliedValue(p, allPreToken, model, asOf));
   const baseRank = values.filter(v => v > baseVal).length + 1;
   const ranks: number[] = [];
   for (let i = 0; i < model.bootstrap_samples; i++) {
     const sample = allPreToken.map(() => allPreToken[Math.floor(seededRandom(proto.slug, i) * allPreToken.length)]);
-    const sampleVals = sample.map(p => calculateImpliedValue(p, allPreToken, model));
+    const sampleVals = sample.map(p => calculateImpliedValue(p, allPreToken, model, asOf));
     const rank = sampleVals.filter(v => v > baseVal).length + 1;
     ranks.push(rank);
   }
@@ -370,11 +371,11 @@ export function peerOdds(proto: SnapshotProtocol, allProtocols: SnapshotProtocol
 }
 
 /** Full implied value calculation with all components. */
-export function calculateImpliedValue(proto: SnapshotProtocol, allProtocols: SnapshotProtocol[], model: ModelConstants): number {
+export function calculateImpliedValue(proto: SnapshotProtocol, allProtocols: SnapshotProtocol[], model: ModelConstants, asOf: string): number {
   const base = (CATEGORY_BASE[proto.category] ?? 1.2);
   const sizeCurve = huberSizeCurve(proto.tvl_usd, model);
   const { mult: growth } = growthMultiplier(proto.change_7d, model);
-  const { mult: maturity } = maturityMultiplier(proto.listed_at, proto.listed_at ?? new Date().toISOString().split('T')[0], model);
+  const { mult: maturity } = maturityMultiplier(proto.listed_at, asOf, model);
   const chainDiv = chainDiversityBonus(proto.chains);
   const peerAnchor = peerAnchorValue(proto, allProtocols);
   const implied = proto.tvl_usd * base * sizeCurve * growth * maturity * chainDiv * peerAnchor;
@@ -488,7 +489,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     const base = CATEGORY_BASE[p.category] ?? 1.2;
     const implied = Math.max(1, Math.round(p.tvl_usd * base * sizeCurve * growth * maturity * chainDiv * peerAnchor));
     const peer = peerOdds(p, snapshot.protocols);
-    const rankRange = bootstrapRankRange(p, rankablePreToken, model);
+    const rankRange = bootstrapRankRange(p, rankablePreToken, model, snapshot.as_of);
     const farm = buildFarmPlan(p, implied, age);
     return { p, implied, growthPct, growth, maturity, age, sizeCurve, peerAnchor, chainDiv, base, peer, rankRange, farm };
   });
@@ -565,7 +566,7 @@ function computeCalibration(snapshot: Snapshot, model: ModelConstants): RadarDat
   let impliedSlope = 1;
   let impliedIntercept = 0;
   if (testWithToken.length >= 2) {
-    const x = testWithToken.map(p => Math.log(calculateImpliedValue(p, allPreToken, model)));
+    const x = testWithToken.map(p => Math.log(calculateImpliedValue(p, allPreToken, model, snapshot.as_of)));
     const y = testWithToken.map(p => Math.log(p.mcap_usd!));
     const n = x.length;
     const sumX = x.reduce((a, b) => a + b, 0);
