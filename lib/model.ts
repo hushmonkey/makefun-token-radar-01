@@ -41,6 +41,7 @@ export interface BoardRow {
   rank_low: number;
   rank_high: number;
   has_token: boolean;
+  farm_steps: string[];
 }
 
 export interface DetailView {
@@ -118,6 +119,26 @@ const CATEGORY_BASE: Record<string, number> = {
   "Bridge": 1.3,
   "Cross-Chain": 1.3,
 };
+
+const EXCLUDED_CATEGORIES = new Set([
+  "CEX", "Bridge", "Canonical Bridge", "Liquid Staking", 
+  "Liquid Restaking", "Restaked BTC"
+]);
+
+const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
+const EXCHANGE_PREFIXES = ["Binance", "Coinbase", "Bybit", "Kraken", "Bitget", "OKX", "Bitfinex", "Gemini"];
+
+function isPreToken(p: Protocol): boolean {
+  return p.mcap_usd === null && p.gecko_id === null && (p.symbol === null || p.symbol === "");
+}
+
+function isRankable(p: Protocol): boolean {
+  if (!isPreToken(p)) return false;
+  if (p.category && EXCLUDED_CATEGORIES.has(p.category)) return false;
+  if (VERSIONED.test(p.name)) return false;
+  if (EXCHANGE_PREFIXES.some(prefix => p.name.startsWith(prefix))) return false;
+  return true;
+}
 
 function median(arr: number[]): number {
   if (arr.length === 0) return 0;
@@ -248,9 +269,105 @@ function buildFarmPlan(proto: Protocol, impliedValue: number): FarmPlan {
   const ageDays = proto.listed_at ? (Date.now() - new Date(proto.listed_at).getTime()) / 86400000 : 999;
   const isNew = ageDays < 90;
 
+  // Always include base farming steps
+  const capital = tvl >= 5_000_000_000 ? 250 : tvl >= 1_000_000_000 ? 150 : tvl >= 100_000_000 ? 100 : 50;
+  const chain = proto.chains.length > 0 ? proto.chains[0]! : "its main chain";
+  const category = (proto.category ?? "").toLowerCase();
+  let action = `Deposit $${capital} of USDC into ${proto.name} on ${chain} and keep the position open.`;
+  if (category.includes("lend") || category.includes("cdp") || category.includes("collateral")) {
+    action = `Supply $${capital} of USDC to ${proto.name} on ${chain} and keep the position open.`;
+  } else if (category.includes("dex") || category.includes("yield") || category.includes("leveraged farm")) {
+    action = `Provide $${capital} of liquidity to ${proto.name}'s main pool on ${chain} and keep the position open.`;
+  } else if (category.includes("bridge")) {
+    action = `Bridge $${capital} of USDC to ${chain} through ${proto.name} and use the bridged funds in its app.`;
+  } else if (category.includes("staking") || category.includes("restak")) {
+    action = `Stake $${capital} of the chain's staking asset through ${proto.name} and keep the receipt.`;
+  } else if (category.includes("perpetual") || category.includes("derivative")) {
+    action = `Deposit $${capital} of USDC as margin on ${proto.name} and open one small hedge.`;
+  } else if (category.includes("prediction")) {
+    action = `Fund $${capital} and place one market position on ${proto.name}.`;
+  } else if (category.includes("curator") || category.includes("allocator")) {
+    action = `Deposit $${capital} into a ${proto.name} vault on ${chain} and keep the shares.`;
+  } else if (category.includes("stable")) {
+    action = `Mint or deposit $${capital} of the stable asset through ${proto.name} on ${chain}.`;
+  } else if (category.includes("rwa")) {
+    action = `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`;
+  } else if (category.includes("insurance")) {
+    action = `Buy $${capital} of cover from ${proto.name} on ${chain} and keep the policy.`;
+  }
+
+  steps.push({
+    action: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
+    protocol: proto.name,
+    cost_usd: 3,
+    time_hours: 0.1,
+    expected_reward_usd: 0,
+    confidence: 1.0
+  });
+  totalCost += 3;
+  totalTime += 0.1;
+
+  steps.push({
+    action,
+    protocol: proto.name,
+    cost_usd: capital + (capital >= 150 ? 8 : 4),
+    time_hours: 0.25,
+    expected_reward_usd: impliedValue * 0.001,
+    confidence: 0.7
+  });
+  totalCost += capital + (capital >= 150 ? 8 : 4);
+  totalTime += 0.25;
+  totalReward += impliedValue * 0.001;
+
+  steps.push({
+    action: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
+    protocol: proto.name,
+    cost_usd: 2,
+    time_hours: 0.17,
+    expected_reward_usd: impliedValue * 0.0005,
+    confidence: 0.6
+  });
+  totalCost += 2;
+  totalTime += 0.17;
+  totalReward += impliedValue * 0.0005;
+
+  const holdDays = ageDays === null ? 30 : ageDays < 180 ? 60 : ageDays < 365 ? 45 : 30;
+  steps.push({
+    action: `Hold the position for at least ${holdDays} days so the activity is counted in more than one snapshot.`,
+    protocol: proto.name,
+    cost_usd: capital,
+    time_hours: holdDays * 24,
+    expected_reward_usd: impliedValue * 0.002,
+    confidence: 0.5
+  });
+  totalCost += capital;
+  totalTime += holdDays * 24;
+  totalReward += impliedValue * 0.002;
+
+  steps.push({
+    action: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
+    protocol: proto.name,
+    cost_usd: 0,
+    time_hours: 0.17,
+    expected_reward_usd: 0,
+    confidence: 1.0
+  });
+  totalTime += 0.17;
+
+  steps.push({
+    action: `Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.`,
+    protocol: proto.name,
+    cost_usd: 0,
+    time_hours: 0.1,
+    expected_reward_usd: 0,
+    confidence: 1.0
+  });
+  totalTime += 0.1;
+
+  // Optional bonus steps for high TVL, growth, or new protocols
   if (hasHighTvl) {
     steps.push({
-      action: "Provide liquidity to core pools",
+      action: "Provide additional liquidity to core pools for higher yield",
       protocol: proto.name,
       cost_usd: 5000,
       time_hours: 2,
@@ -311,6 +428,12 @@ function buildFarmPlan(proto: Protocol, impliedValue: number): FarmPlan {
   return { steps, net_ev_per_hour: netPerHour, total_cost_usd: totalCost, total_time_hours: totalTime, verdict };
 }
 
+function buildFarmSteps(farm: FarmPlan): string[] {
+  return farm.steps.map(step => 
+    `${step.action} Cost: $${step.cost_usd.toLocaleString()}. Time: ${step.time_hours}h.`
+  );
+}
+
 function buildEvidence(proto: Protocol, implied: number, components: ValueComponents, peer: { pct: number; low: number; high: number }): EvidenceItem[] {
   const change7d = proto.change_7d ?? 0;
   return [
@@ -331,13 +454,41 @@ function buildEvidence(proto: Protocol, implied: number, components: ValueCompon
 
 export function rankAll(snap: Snapshot, watchlist: string[]): { board: BoardRow[]; detail: Record<string, DetailView> } {
   const all = snap.protocols;
-  const preToken = all.filter(p => p.mcap_usd === null && p.tvl_usd >= snap.floor_usd);
+  
+  // Pre-token protocols: no token recorded (mcap_usd, gecko_id, symbol all null)
+  const allPreToken = all.filter(p => isPreToken(p));
+  
+  // Rankable pre-token protocols (excludes CEX, Bridge, Liquid Staking, versioned, exchange names)
+  const rankablePreToken = allPreToken.filter(p => isRankable(p));
+  
+  // Watchlist protocols (floor) - must be included
   const watchSet = new Set(watchlist);
-
-  const valued = preToken.map(p => ({
+  const watchlistProtocols = rankablePreToken.filter(p => watchSet.has(p.slug));
+  
+  // Early radar: rankable pre-token protocols below the floor, by TVL
+  const EARLY_ROWS = 200;
+  const earlyProtocols = rankablePreToken
+    .filter(p => !watchSet.has(p.slug) && p.tvl_usd < snap.floor_usd)
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1))
+    .slice(0, EARLY_ROWS);
+  
+  // Combine watchlist + early protocols
+  const chosen = [...watchlistProtocols, ...earlyProtocols];
+  const chosenSet = new Set(chosen.map(p => p.slug));
+  
+  // Also add any watchlist protocols that might not be rankable (for coverage)
+  for (const slug of watchlist) {
+    if (!chosenSet.has(slug)) {
+      const p = all.find(proto => proto.slug === slug);
+      if (p) chosen.push(p);
+    }
+  }
+  
+  // Score all chosen protocols
+  const valued = chosen.map(p => ({
     ...p,
-    implied: calculateImpliedValue(p, preToken),
-    peer: peerOdds(p, preToken)
+    implied: calculateImpliedValue(p, rankablePreToken),
+    peer: peerOdds(p, rankablePreToken)
   })).sort((a, b) => b.implied - a.implied);
 
   const board: BoardRow[] = valued.map((v, i) => {
@@ -347,25 +498,27 @@ export function rankAll(snap: Snapshot, watchlist: string[]): { board: BoardRow[
       maturity: maturityMultiplier(v.listed_at),
       category_base: CATEGORY_BASE[v.category] ?? 1.2,
       chain_diversity: chainDiversityBonus(v.chains),
-      peer_anchor: peerAnchorValue(v, preToken)
+      peer_anchor: peerAnchorValue(v, rankablePreToken)
     };
-    const rankRange = bootstrapRankRange(v, preToken);
+    const rankRange = bootstrapRankRange(v, rankablePreToken);
+    const farm = buildFarmPlan(v, v.implied);
 
     return {
       slug: v.slug,
       name: v.name,
-      category: v.category,
+      category: v.category ?? "Unknown",
       tvl: v.tvl_usd,
-      change_7d: v.change_7d,
+      change_7d: v.change_7d ?? 0,
       implied_value_usd: Math.round(v.implied),
       implied_value_low: Math.round(v.implied * 0.7),
       implied_value_high: Math.round(v.implied * 1.4),
       peer_odds_pct: v.peer.pct,
-      farm_ev_per_hour: 0,
+      farm_ev_per_hour: farm.net_ev_per_hour,
       rank: i + 1,
       rank_low: rankRange.low,
       rank_high: rankRange.high,
-      has_token: false
+      has_token: false,
+      farm_steps: buildFarmSteps(farm)
     };
   });
 
@@ -377,20 +530,20 @@ export function rankAll(snap: Snapshot, watchlist: string[]): { board: BoardRow[
       maturity: maturityMultiplier(v.listed_at),
       category_base: CATEGORY_BASE[v.category] ?? 1.2,
       chain_diversity: chainDiversityBonus(v.chains),
-      peer_anchor: peerAnchorValue(v, preToken)
+      peer_anchor: peerAnchorValue(v, rankablePreToken)
     };
-    const implied = calculateImpliedValue(v, preToken);
-    const peer = peerOdds(v, preToken);
+    const implied = calculateImpliedValue(v, rankablePreToken);
+    const peer = peerOdds(v, rankablePreToken);
     const farm = buildFarmPlan(v, implied);
     const evidence = buildEvidence(v, implied, components, peer);
 
     detail[v.slug] = {
       slug: v.slug,
       name: v.name,
-      category: v.category,
+      category: v.category ?? "Unknown",
       chains: v.chains,
       tvl_usd: v.tvl_usd,
-      change_7d: v.change_7d,
+      change_7d: v.change_7d ?? 0,
       age_days: v.listed_at ? Math.floor((Date.now() - new Date(v.listed_at).getTime()) / 86400000) : 0,
       implied_value_usd: Math.round(implied),
       implied_value_low: Math.round(implied * 0.7),
