@@ -1,0 +1,18 @@
+{
+  "name": "token-radar",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Token launch radar for make.fun token-radar-01 competition",
+  "main": "main.ts",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "test": "node --experimental-specifier-resolution=node main.ts --input ../kit/token-radar-01-kit/input/snapshot.json"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.3.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
