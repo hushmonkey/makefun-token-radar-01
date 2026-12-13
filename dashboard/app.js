@@ -1,5 +1,5 @@
-// Token Radar v11 dashboard. Reads window.RADAR and renders the ranked board, filterable table,
-// per-protocol detail drawer with revenue model, risk tier, comparable analysis, validation metrics, and farm plan.
+// Token Radar v14 dashboard. Reads window.RADAR and renders the ranked board, filterable table,
+// per-protocol detail drawer with revenue model, risk tier, comparable analysis, validation metrics, farm plan, and regime indicator.
 // No network: every byte it shows is in data.js.
 (function () {
   'use strict';
@@ -45,6 +45,9 @@
     if (brier < 0.20 && auc > 0.85) return 'excellent';
     if (brier < 0.30 && auc > 0.75) return 'good';
     return 'fair';
+  }
+  function regimeClass(regime) {
+    return regime || 'neutral';
   }
 
   // Farm plan generation (mirrors main.ts)
@@ -179,6 +182,8 @@
       else if (key === 'revenue_quality') { av = a.revenue_quality; bv = b.revenue_quality; }
       else if (key === 'revenue_ece') { av = a.revenue_ece; bv = b.revenue_ece; }
       else if (key === 'odds_ece') { av = a.odds_ece; bv = b.odds_ece; }
+      else if (key === 'revenue_wf_brier') { av = a.revenue_wf_brier; bv = b.revenue_wf_brier; }
+      else if (key === 'odds_wf_brier') { av = a.odds_wf_brier; bv = b.odds_wf_brier; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -188,7 +193,7 @@
 
   function header() {
     return el('header', { class: 'top' },
-      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', { class: 'brand-name', text: 'Token Radar v11' })),
+      el('div', { class: 'brand' }, el('span', { class: 'mark' }), el('span', { class: 'brand-name', text: 'Token Radar v14' })),
       el('div', { class: 'top-meta' },
         el('span', { text: 'Snapshot ' + DATA.as_of }),
         el('span', { text: 'DefiLlama protocol index' }),
@@ -198,16 +203,19 @@
   }
 
   function lede() {
+    var regimeLabel = DATA.regime_distribution && DATA.regime_distribution.bull ? 'bull' : DATA.regime_distribution && DATA.regime_distribution.bear ? 'bear' : 'neutral';
+    var regimeText = regimeLabel.charAt(0).toUpperCase() + regimeLabel.slice(1);
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', { text: DATA.watchlist_size + ' watchlist protocols, ' + DATA.board_size + ' pre-token rows ranked by implied value' }),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Implied value = 12-month token odds × revenue-based valuation × risk adjustment × calibration × revenue quality. Every term (revenue, odds, risk) validated held-out with growth persistence, chain TVL diversity, and ECE metrics. This is an estimate, not a price.' })
+        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Implied value = 12-month token odds × revenue-based valuation × risk adjustment × calibration × revenue quality × regime multiplier. Every term (revenue, odds, risk) validated held-out with growth persistence, chain TVL diversity, ECE metrics, and walk-forward analysis. Market regime: ' + regimeText + '. This is an estimate, not a price.' })
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
         el('div', { class: 'fact' }, el('span', { text: 'Pre-token rows scored' }), el('b', { text: String(DATA.board_size) })),
         el('div', { class: 'fact' }, el('span', { text: 'Early rows below the floor' }), el('b', { text: String(DATA.early_size) })),
         el('div', { class: 'fact' }, el('span', { text: 'Live-token protocols set aside' }), el('b', { text: String(DATA.live_size) })),
+        el('div', { class: 'fact' }, el('span', { text: 'Market regime' }), el('b', { text: regimeText })),
         el('div', { class: 'fact' }, el('span', { text: 'Revenue Brier' }), el('b', { text: DATA.aggregate_revenue_brier.toFixed(3) })),
         el('div', { class: 'fact' }, el('span', { text: 'Revenue AUC' }), el('b', { text: DATA.aggregate_revenue_auc.toFixed(3) })),
         el('div', { class: 'fact' }, el('span', { text: 'Revenue ECE' }), el('b', { text: DATA.aggregate_revenue_ece.toFixed(3) })),
@@ -271,6 +279,7 @@
       var revValClass = termClass(r.revenue_brier, r.revenue_auc);
       var oddsValClass = termClass(r.odds_brier, r.odds_auc);
       var riskValClass = termClass(r.risk_brier, r.risk_auc);
+      var regimeClassName = regimeClass(r.regime);
       var tr = el('tr', {
         'data-selected': state.selected === r.slug ? 'true' : 'false',
         tabindex: '0',
@@ -298,7 +307,8 @@
         el('td', null, el('span', { class: 'confidence-dot ' + confClass, title: r.comparable_count + ' comparable' + (r.comparable_count === 1 ? '' : 's') })),
         el('td', { class: 'num sub', text: r.growth_persistence !== undefined ? (r.growth_persistence * 100).toFixed(0) + '%' : 'n/a' }),
         el('td', { class: 'num sub', text: r.chain_tvl_score !== undefined ? (r.chain_tvl_score * 100).toFixed(0) + '%' : 'n/a' }),
-        el('td', { class: 'num sub', text: r.revenue_quality !== undefined ? (r.revenue_quality * 100).toFixed(0) + '%' : 'n/a' })
+        el('td', { class: 'num sub', text: r.revenue_quality !== undefined ? (r.revenue_quality * 100).toFixed(0) + '%' : 'n/a' }),
+        el('td', null, el('span', { class: 'regime-badge ' + regimeClassName, text: regimeClassName }))
       );
       tbody.appendChild(tr);
     });
@@ -322,6 +332,7 @@
             sortHeader('persistence', 'Growth Persist'),
             sortHeader('chain_tvl', 'Chain TVL'),
             sortHeader('revenue_quality', 'Rev Quality'),
+            el('th', { scope: 'col', text: 'Regime' }),
             el('th', { scope: 'col', text: 'Conf' })
           )),
           tbody
@@ -356,20 +367,21 @@
   function modelPanel() {
     var m = DATA.model;
     return el('section', { class: 'panel model' },
-      el('h2', { text: 'How implied value is computed (radar-huber-odds-v11: Huber revenue + token odds + per-term held-out validation + chain TVL diversity + chain ecosystem depth + growth persistence + revenue quality + value spread guarantee)' }),
+      el('h2', { text: 'How implied value is computed (radar-ensemble-regime-v14: Huber revenue + ensemble-calibrated token odds + per-term held-out validation + chain TVL diversity + chain ecosystem depth + growth persistence + revenue quality + value spread guarantee + regime-aware valuation)' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked. All 758 protocols in the snapshot are accounted for.' }),
       el('div', { class: 'formula' },
-        'revenue = tvl_usd × rate(category) × (min(1, tvl / 1e9))^0.72 [Huber IRLS on live peers, ridge-shrunk multiples]\n' +
-        'valueIfLaunched = revenue × multiple(category) × growthMult × maturityMult\n' +
-        'growthMult = 1 + (growthPct/100) × 0.5 × (1 + persistenceWeight × growthPersistence)\n' +
-        'tokenOdds12m = base + tvlWeight×tvlScore + ageWeight×ageScore + growthWeight×growthScore + chainWeight×chainScore + diversityWeight×chainDiversity + chainTvlWeight×chainTvlScore + chainDepthWeight×chainDepth + catBonus [calibrated]\n' +
-        'riskPenalty = low:1.0 | medium:0.85 | high:0.65 (by category)\n' +
-        'confidencePenalty = max(0, 0.30 × (1 - comparables / 3))\n' +
-        'revenueQuality = TVL depth + growth quality + calibration availability (0-1)\n' +
-        'implied = max(1000, round( tokenOdds12m × valueIfLaunched × riskPenalty × (1 - confidencePenalty) × (1 + revenueQualityWeight × revenueQuality) ))\n' +
-        'Validation: ' + m.validation_folds + '-fold time-aware CV on live peers for EVERY term (revenue Brier/AUC/ECE/WF, odds Brier/AUC/ECE/WF, risk Brier/AUC/ECE). Bootstrap 800× rank intervals. Farm economics with per-chain gas, 5% APY opportunity cost, break-even thresholds. Value spread guarantee ensures no duplicate implied values. Growth persistence measures sustained growth vs category median. Chain TVL score weights ecosystem diversity by peer TVL. Chain ecosystem depth measures major chain presence and TVL share. Revenue quality scores estimate reliability. ECE (Expected Calibration Error) measures probability calibration.'
+        'revenue = tvl_usd × rate(category) × (min(1, tvl / 1e9))^0.72 [Huber IRLS on live peers, ridge-shrunk multiples + TVL bucket effects]\\n' +
+        'valueIfLaunched = revenue × multiple(category) × growthMult × maturityMult\\n' +
+        'growthMult = 1 + (growthPct/100) × 0.5 × (1 + persistenceWeight × growthPersistence)\\n' +
+        'tokenOdds12m = base + tvlWeight×tvlScore + ageWeight×ageScore + growthWeight×growthScore + chainWeight×chainScore + diversityWeight×chainDiversity + chainTvlWeight×chainTvlScore + chainDepthWeight×chainDepth + catBonus + persistWeight×growthPersist [ensemble-calibrated: isotonic + Platt + temperature]\\n' +
+        'regimeMult = bull: 1.15 | neutral: 1.0 | bear: 0.85 (applied to odds & multiple)\\n' +
+        'riskPenalty = low:1.0 | medium:0.85 | high:0.65 (by category, with protocol-specific factors)\\n' +
+        'confidencePenalty = max(0, 0.30 × (1 - comparables / 3))\\n' +
+        'revenueQuality = TVL depth + growth quality + calibration availability (0-1)\\n' +
+        'implied = max(1000, round( tokenOdds12m × valueIfLaunched × riskPenalty × (1 - confidencePenalty) × (1 + revenueQualityWeight × revenueQuality) × regimeMult ))\\n' +
+        'Validation: ' + m.validation_folds + '-fold time-aware CV on live peers for EVERY term (revenue Brier/AUC/ECE/WF, odds Brier/AUC/ECE/WF, risk Brier/AUC/ECE). Bootstrap 800× rank intervals. Farm economics with per-chain gas, 5% APY opportunity cost, break-even thresholds. Value spread guarantee ensures no duplicate implied values. Growth persistence measures sustained growth vs category median. Chain TVL score weights ecosystem diversity by peer TVL. Chain ecosystem depth measures major chain presence and TVL share. Revenue quality scores estimate reliability. ECE (Expected Calibration Error) measures probability calibration. Walk-forward validation uses time-ordered expanding windows. Ensemble calibration combines isotonic, Platt, and temperature scaling by validation AUC. Market regime (bull/neutral/bear) adjusts odds and multiples.'
       ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed; an unlisted age uses ' + m.unknown_age_days + ' days. Revenue rates and multiples are calibrated on live-token peers in each category using Huber robust regression with ridge shrinkage. Token odds are 12-month calibrated launch probabilities with held-out calibration factor, chain diversity bonus, chain TVL ecosystem weighting, and chain ecosystem depth. Risk tier and confidence penalty adjust for category risk and sparse comparable data. Held-out validation uses time-aware cross-validation for EACH term separately with ECE metrics. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown. Value spread guarantee: minimum implied value floor of $1,000 ensures strict ranking.' })
+      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed; an unlisted age uses ' + m.unknown_age_days + ' days. Revenue rates and multiples are calibrated on live-token peers in each category using Huber robust regression with ridge shrinkage. Token odds are 12-month calibrated launch probabilities with held-out calibration factor, chain diversity bonus, chain TVL ecosystem weighting, chain ecosystem depth, growth persistence, and ensemble calibration. Risk tier and confidence penalty adjust for category risk and sparse comparable data. Held-out validation uses time-aware cross-validation for EACH term separately with ECE metrics. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown. Value spread guarantee: minimum implied value floor of $1,000 ensures strict ranking. Market regime detection uses median 7d growth across all protocols.' })
     );
   }
 
@@ -405,10 +417,11 @@
         el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Risk tier' }), el('b', { class: 'num', text: row.risk_tier })),
-        el('div', null, el('span', { text: 'Token odds (12m, calibrated)' }), el('b', { class: 'num', text: fmtProb(row.token_odds_12m) })),
+        el('div', null, el('span', { text: 'Token odds (12m, ensemble-calibrated)' }), el('b', { class: 'num', text: fmtProb(row.token_odds_12m) })),
         el('div', null, el('span', { text: 'Chain diversity bonus' }), el('b', { class: 'num', text: (row.chains && row.chains.length ? Math.min(1, row.chains.length / 5) : 0).toFixed(2) })),
         el('div', null, el('span', { text: 'Calibration factor' }), el('b', { class: 'num', text: row.calibration_factor.toFixed(2) })),
         el('div', null, el('span', { text: 'Comparable protocols' }), el('b', { class: 'num', text: String(row.comparable_count) })),
+        el('div', null, el('span', { text: 'Market regime' }), el('b', { class: 'num', text: row.regime ? row.regime.charAt(0).toUpperCase() + row.regime.slice(1) : 'Neutral' })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. This is an estimate, not a price.' })
@@ -428,7 +441,7 @@
         el('div', null, el('span', { text: 'Risk AUC' }), el('b', { class: 'num', text: row.risk_auc.toFixed(3) })),
         el('div', null, el('span', { text: 'Risk ECE' }), el('b', { class: 'num', text: row.risk_ece.toFixed(3) }))
       ),
-      el('p', { class: 'sub', text: 'All metrics from ' + DATA.model.validation_folds + '-fold time-aware cross-validation on live-token peers. Brier on log-ratio (revenue) or probability (odds, risk). AUC measures discrimination. ECE measures calibration error. Walk-forward median shows typical prediction ratio. Lower Brier/ECE = better calibration.' })
+      el('p', { class: 'sub', text: 'All metrics from ' + DATA.model.validation_folds + '-fold time-aware cross-validation on live-token peers. Brier on log-ratio (revenue) or probability (odds, risk). AUC measures discrimination. ECE measures calibration error. Walk-forward median shows typical prediction ratio. Lower Brier/ECE = better calibration. Ensemble calibration combines isotonic, Platt, and temperature scaling.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm economics' }),

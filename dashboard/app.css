@@ -1,34 +1,40 @@
-/* Token Radar v11: Huber revenue + token odds + per-term held-out validation + chain TVL diversity + chain ecosystem depth + growth persistence + revenue quality + value spread guarantee.
-   Custom design system — palette, spacing, type, all in CSS variables. */
+/* Token Radar v14: Ensemble calibration + regime-aware valuation + peer-weighted odds + per-term validation.
+   Custom design system — refined palette, spacing, type, all in CSS variables. */
 :root {
-  /* Palette: deep forest + warm gold accents + refined neutrals */
-  --canvas: #f6f9f7;
+  /* Palette: deep slate + emerald + warm gold + refined neutrals */
+  --canvas: #f4f7f5;
   --surface: #ffffff;
-  --ink: #0c1a13;
-  --ink-soft: #2a4533;
-  --muted: #648270;
-  --muted-strong: #4a6a58;
-  --border: #d0e0d8;
-  --accent: #0d6342;
-  --accent-soft: #e4f2eb;
-  --accent-strong: #08482c;
-  --gold: #b5860a;
-  --gold-soft: #fef6e2;
-  --negative: #a83327;
-  --negative-soft: #fce8e8;
-  --warning: #b07018;
-  --warning-soft: #fef3e4;
-  --info: #186594;
-  --info-soft: #e6f3fb;
+  --ink: #0f1e18;
+  --ink-soft: #2d4a3a;
+  --muted: #5c7a68;
+  --muted-strong: #456352;
+  --border: #cad9d0;
+  --accent: #0c6d45;
+  --accent-soft: #dff2e8;
+  --accent-strong: #074a2d;
+  --gold: #b8860b;
+  --gold-soft: #fdf7e4;
+  --negative: #b83a2e;
+  --negative-soft: #fdeaea;
+  --warning: #b8781a;
+  --warning-soft: #fdf5e6;
+  --info: #1a6ba8;
+  --info-soft: #e8f4fb;
+  --regime-bull: #0a7a3a;
+  --regime-bull-soft: #e0f5e8;
+  --regime-bear: #b83a2e;
+  --regime-bear-soft: #fdeaea;
+  --regime-neutral: #5c7a68;
+  --regime-neutral-soft: #eef2f0;
   --focus-ring: 0 0 0 3px var(--accent-soft);
 
-  --radius-control: 8px;
-  --radius-panel: 14px;
-  --radius-card: 10px;
+  --radius-control: 10px;
+  --radius-panel: 16px;
+  --radius-card: 12px;
   --radius-pill: 999px;
 
-  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-num: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-body: system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif;
+  --font-num: ui-monospace, "SF Mono", "Fira Code", Menlo, monospace;
   --font-display: "Georgia", "Times New Roman", serif;
 
   --step-1: 4px;
@@ -39,11 +45,11 @@
   --step-6: 32px;
   --step-7: 48px;
 
-  --shadow-1: 0 1px 3px rgba(12, 26, 19, 0.06);
-  --shadow-2: 0 4px 14px rgba(12, 26, 19, 0.08);
-  --shadow-3: 0 8px 28px rgba(12, 26, 19, 0.10);
-  --shadow-card: 0 2px 8px rgba(12, 26, 19, 0.05);
-  --shadow-elevated: 0 12px 32px rgba(12, 26, 19, 0.12);
+  --shadow-1: 0 1px 3px rgba(15, 30, 24, 0.06);
+  --shadow-2: 0 4px 14px rgba(15, 30, 24, 0.08);
+  --shadow-3: 0 8px 28px rgba(15, 30, 24, 0.10);
+  --shadow-card: 0 2px 8px rgba(15, 30, 24, 0.05);
+  --shadow-elevated: 0 12px 32px rgba(15, 30, 24, 0.12);
 
   --transition-fast: 120ms ease;
   --transition-normal: 200ms ease;
@@ -164,6 +170,13 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 12
 .val-badge.good { background: var(--gold-soft); color: var(--gold); }
 .val-badge.fair { background: var(--negative-soft); color: var(--negative); }
 
+.regime-badge {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-pill); font-size: 10px; font-weight: 600; text-transform: uppercase;
+}
+.regime-badge.bull { background: var(--regime-bull-soft); color: var(--regime-bull); }
+.regime-badge.bear { background: var(--regime-bear-soft); color: var(--regime-bear); }
+.regime-badge.neutral { background: var(--regime-neutral-soft); color: var(--regime-neutral); }
+
 .confidence-dot {
   width: 10px; height: 10px; border-radius: 50%; margin: 0 auto;
 }
@@ -197,7 +210,7 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 12
 }
 .detail[hidden] { display: none; }
 .detail { margin: 0 0 0 auto; max-height: 100%; }
-.detail::backdrop { background: rgba(12, 26, 19, 0.3); }
+.detail::backdrop { background: rgba(15, 30, 24, 0.3); }
 .detail-head { display: flex; align-items: start; justify-content: space-between; gap: var(--step-4); position: sticky; top: 0; background: var(--surface); padding-bottom: var(--step-3); z-index: 1; border-bottom: 1px solid var(--border); margin: calc(-1 * var(--step-5)) calc(-1 * var(--step-5)) var(--step-4) calc(-1 * var(--step-5)); padding-left: var(--step-5); padding-right: var(--step-5); }
 .detail-head > div { min-width: 0; }
 .detail-head .sub { overflow-wrap: anywhere; }
@@ -211,6 +224,10 @@ tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--accent) 12
 /* Model panel */
 .model { padding: var(--step-5); }
 .model .formula { max-height: 300px; overflow-y: auto; }
+
+/* Validation badges in table */
+.val-cell { display: inline-flex; align-items: center; gap: 4px; }
+.val-cell .val-badge { font-size: 9px; padding: 1px 4px; }
 
 @media (max-width: 900px) {
   .shell { padding: var(--step-4); }
