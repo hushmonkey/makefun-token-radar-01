@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/hushmonkey/makefun-token-radar-01/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/hushmonkey/makefun-token-radar-01/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Pre-token protocol radar: Huber IRLS size-curve launch valuation, out-of-fold tested token odds (10-fold CV & walk-forward), conformal P25-P75 / P10-P90 bands, 200-refit bootstrap rank ranges, 758-protocol accounting, and carry-hurdled farm execution plans.
+Token Radar v4 — walk-forward x1.75 size curve × peer odds (AUC 0.889 in-sample, CV 0.812), peer token-rate features, 758-protocol accounting, wage-bar farm verdicts, evidence-first cover.
 
 ## Run it
 

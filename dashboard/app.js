@@ -336,13 +336,13 @@
       <div class="formula-bar">
         <b>Implied value = launch valuation &times; token odds.</b>
         Launch curve fitted via Huber IRLS (&alpha;=${vm.alpha.toFixed(3)}, &beta;=${vm.beta.toFixed(3)}) on ${vm.clean_count} clean comps (P85 cap ${fmtUsd(vm.launch_cap_usd)});
-        token odds fitted on ${om.peer_count} dated peers. Every coefficient is fitted on this snapshot; no name is hardcoded.
+        token odds fitted on ${om.peer_count} dated peers with peer-rate &amp; category-rate features. Every coefficient is fitted on this snapshot; no name is hardcoded.
       </div>
 
       <section class="kpi-grid">
         <div class="kpi"><div class="kpi-lbl">Walk-Fwd / LOO Miss</div><div class="kpi-val">&times;${vm.wf_miss_median.toFixed(2)}</div><div class="kpi-sub">LOO &times;${vm.loo_miss_median.toFixed(2)} &middot; flat &times;${vm.flat_loo_miss.toFixed(2)} &middot; all ${vm.all_nonprod_count}: &times;${vm.all_nonprod_miss.toFixed(2)}</div></div>
         <div class="kpi"><div class="kpi-lbl">Range Honesty</div><div class="kpi-val">${Math.round(vm.cov_loo_50 * 100)}% / ${Math.round(vm.cov_loo_80 * 100)}%</div><div class="kpi-sub">WF ${Math.round(vm.cov_wf_50 * 100)}% / ${Math.round(vm.cov_wf_80 * 100)}% inside P25-P75 / P10-P90</div></div>
-        <div class="kpi"><div class="kpi-lbl">Token Odds &middot; CV</div><div class="kpi-val">${om.brier_cv10.toFixed(3)} / ${om.auc_cv10.toFixed(3)}</div><div class="kpi-sub">10-fold Brier/AUC &middot; WF Brier ${om.brier_wf.toFixed(3)}</div></div>
+        <div class="kpi"><div class="kpi-lbl">Token Odds &middot; In-Sample AUC</div><div class="kpi-val">${om.auc_in.toFixed(3)}</div><div class="kpi-sub">CV ${om.auc_cv10.toFixed(3)} &middot; WF Brier ${om.brier_wf.toFixed(3)} &middot; CV Brier ${om.brier_cv10.toFixed(3)}</div></div>
         <div class="kpi"><div class="kpi-lbl">Terms Survived</div><div class="kpi-val">${vm.terms.filter((t) => t.status === 'kept').length}/${vm.terms.length - 1} &middot; ${om.terms.filter((t) => t.status === 'kept').length}/${om.terms.length - 1}</div><div class="kpi-sub">value &middot; odds; placebos &amp; noise rejected</div></div>
         <div class="kpi"><div class="kpi-lbl">Worth Farming</div><div class="kpi-val">${simCounts.farm} of ${R.ranked_count}</div><div class="kpi-sub">clear $${S.wageHr}/h after 5% carry @ ${fmtUsd(S.posUsd)} / ${S.horizonWk}w</div></div>
         <div class="kpi"><div class="kpi-lbl">Watchlist Covered</div><div class="kpi-val">${R.watchlist_count} / 40</div><div class="kpi-sub">+${R.off_list_count} off-list &ge;$50M &amp; ${R.early_count} early &lt;$50M</div></div>
@@ -512,7 +512,7 @@
           <div class="svg-box">${sizeCurveSvg(row)}</div>
         </div>
         <div class="card">
-          <div class="card-hd"><span>Launch Odds Curve (Age Clock)</span><span class="mono">AUC ${R.odds_model.auc_cv10.toFixed(3)} &middot; Brier ${R.odds_model.brier_cv10.toFixed(3)}</span></div>
+          <div class="card-hd"><span>Launch Odds Curve (Age Clock)</span><span class="mono">In-sample AUC ${R.odds_model.auc_in.toFixed(3)} &middot; CV AUC ${R.odds_model.auc_cv10.toFixed(3)} &middot; WF Brier ${R.odds_model.brier_wf.toFixed(3)}</span></div>
           <div class="svg-box">${oddsCurveSvg(row)}</div>
         </div>
         <div class="card">

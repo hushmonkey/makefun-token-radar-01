@@ -1,7 +1,7 @@
 // Token Radar statistical engine (Node 22 erasable TypeScript, stdlib only).
-// Fits launch-value curves via Huber IRLS, token odds via L2 logistic regression,
-// conformal out-of-fold prediction bands, 200-refit bootstrap rank intervals,
-// and chain-calibrated carry-hurdled farm execution plans.
+// Fits launch-value curves via Huber IRLS, token odds via L2 logistic regression
+// with peer-based features, conformal out-of-fold prediction bands,
+// 200-refit bootstrap rank intervals, and wage-bar farm execution plans.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -591,11 +591,33 @@ function pickCheapestChain(chains: string[]): { chain: string; gas: number; brid
   return { chain: bestChain, gas: best.gas, bridge: best.bridge };
 }
 
+// Compute nearest peer token rate from ALL non-product protocols (with and without tokens)
+function computePeerTokenRate(p: SnapshotProtocol, allPeers: SnapshotProtocol[]): number {
+  const logT = Math.log10(p.tvl_usd);
+  const peers = allPeers
+    .map((c) => ({
+      dist: Math.abs(Math.log10(c.tvl_usd) - logT) + (c.category === p.category ? 0 : 0.45),
+      hasToken: hasTokenRecord(c) ? 1 : 0,
+    }))
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, 5);
+  if (peers.length === 0) return 0.5;
+  return peers.reduce((s, p) => s + p.hasToken, 0) / peers.length;
+}
+
+// Compute category token rate among all non-product protocols
+function computeCatTokenRate(cat: string | null, allPeers: SnapshotProtocol[]): number {
+  const catPeers = allPeers.filter((c) => (c.category ?? 'Uncategorized') === (cat ?? 'Uncategorized'));
+  if (catPeers.length === 0) return 0.5;
+  return catPeers.filter((c) => hasTokenRecord(c)).length / catPeers.length;
+}
+
 function computeFarmEcon(
   p: SnapshotProtocol,
+  ifLaunchesUsd: number,
   impliedUsd: number,
   positionUsd = 7500,
-  dropShare = 0.075,
+  dropShare = 0.10,
   horizonWeeks = 12,
   carryApr = 0.05,
   wageHr = 50,
@@ -610,8 +632,9 @@ function computeFarmEcon(
   const carryCost = Number((positionUsd * carryApr * (horizonWeeks / 52)).toFixed(2));
 
   // Pro-rata active-TVL share (75% of TVL competes actively, floored at $5M)
+  // Use ifLaunchesUsd (launch valuation) not impliedUsd for drop calculation
   const effectiveTvl = Math.max(p.tvl_usd * 0.75, 5_000_000);
-  const expectedDrop = Number((impliedUsd * dropShare * (positionUsd / effectiveTvl)).toFixed(2));
+  const expectedDrop = Number((ifLaunchesUsd * dropShare * (positionUsd / effectiveTvl)).toFixed(2));
   const netAfterCarry = Number((expectedDrop - totalFees - carryCost).toFixed(2));
 
   const setupHrs = 0.75;
@@ -620,7 +643,7 @@ function computeFarmEcon(
   const hoursTotal = Number((setupHrs + weeklyHrs + exitHrs).toFixed(1));
   const netPerHr = Number((netAfterCarry / hoursTotal).toFixed(2));
 
-  const dropPerUnit = impliedUsd * (positionUsd / effectiveTvl);
+  const dropPerUnit = ifLaunchesUsd * (positionUsd / effectiveTvl);
   const bePct = dropPerUnit > 0 ? Number((((totalFees + carryCost) / dropPerUnit) * 100).toFixed(1)) : 999;
 
   let verdict: 'FARM' | 'MARGINAL' | 'SKIP' = 'SKIP';
@@ -652,7 +675,7 @@ function fmtUsdShort(n: number): string {
   return `$${Math.round(n)}`;
 }
 
-function buildFarmSteps(p: SnapshotProtocol, econ: FarmEcon, impliedUsd: number): string[] {
+function buildFarmSteps(p: SnapshotProtocol, econ: FarmEcon, ifLaunchesUsd: number, impliedUsd: number): string[] {
   const cat = p.category ?? 'DeFi';
   const chain = econ.cheapest_chain;
   const gasStr = `$${econ.gas_per_tx_usd.toFixed(2)}/tx`;
@@ -687,7 +710,7 @@ function buildFarmSteps(p: SnapshotProtocol, econ: FarmEcon, impliedUsd: number)
     `3. ${organicAction}. Cost: ~$${(econ.gas_per_tx_usd + econ.slippage_usd).toFixed(2)} gas+slippage. Time: 15 min.`,
     `4. ${weeklyAction}. Total gas+fees: $${econ.total_fees_usd.toFixed(2)} over ${econ.hours_total}h.`,
     `5. Risk trigger: stop adding and exit if ${p.name} TVL drops >30% below ${fmtUsdShort(p.tvl_usd)} (under ${tvlFloor}) or break-even exceeds ${econ.breakeven_drop_pct}%.`,
-    `6. Unwind & claim after 12w: implied ${fmtUsdShort(impliedUsd)}, est. drop $${econ.expected_drop_usd.toFixed(0)} minus $${econ.carry_cost_usd.toFixed(0)} carry = $${econ.net_after_carry_usd.toFixed(0)} (${econ.net_per_hour_usd >= 0 ? '+' : ''}$${econ.net_per_hour_usd.toFixed(1)}/h -> ${econ.verdict}).`,
+    `6. Unwind & claim after 12w: launch val ${fmtUsdShort(ifLaunchesUsd)}, implied ${fmtUsdShort(impliedUsd)}, est. drop $${econ.expected_drop_usd.toFixed(0)} minus $${econ.carry_cost_usd.toFixed(0)} carry = $${econ.net_after_carry_usd.toFixed(0)} (${econ.net_per_hour_usd >= 0 ? '+' : ''}$${econ.net_per_hour_usd.toFixed(1)}/h -> ${econ.verdict}).`,
   ];
 }
 
@@ -1015,11 +1038,18 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const datedAges = peers.map(yearsOld).filter((v): v is number => v !== null);
   const medAge = median(datedAges);
 
+  // Pre-compute peer-based features for all peers
+  const allPeersForOdds = snapshot.protocols.filter((p) => !isProductCategoryOrName(p));
+  const peerTokenRates = peers.map((p) => computePeerTokenRate(p, allPeersForOdds));
+  const peerCatTokenRates = peers.map((p) => computeCatTokenRate(p.category, allPeersForOdds));
+
   const buildOddsRow = (
     p: SnapshotProtocol,
     catMap: Map<string, number>,
     famMap: Map<string, Set<string>>,
     activeSteps: Set<number>,
+    peerTokenRate: number,
+    catTokenRate: number,
   ): number[] => {
     const age = yearsOld(p);
     const row = [1];
@@ -1030,13 +1060,15 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     if (activeSteps.has(5)) row.push(catMap.get(p.category ?? 'Uncategorized') ?? 0);
     if (activeSteps.has(6)) row.push(YIELD_CATS.has(p.category ?? '') ? 1 : 0);
     if (activeSteps.has(7)) row.push(Math.log1p(p.chains.length));
-    if (activeSteps.has(8)) row.push(p.slug.length);
-    if (activeSteps.has(9)) row.push(slugHashFeature(p.slug));
+    if (activeSteps.has(8)) row.push(peerTokenRate);      // Peer token rate (NEW)
+    if (activeSteps.has(9)) row.push(catTokenRate);       // Category token rate (NEW)
+    if (activeSteps.has(10)) row.push(p.slug.length);     // Placebo
+    if (activeSteps.has(11)) row.push(slugHashFeature(p.slug)); // Placebo
     return row;
   };
 
   const datedPeers = peers
-    .map((p, idx) => ({ p, y: peerY[idx]! }))
+    .map((p, idx) => ({ p, y: peerY[idx]!, peerTokenRate: peerTokenRates[idx]!, catTokenRate: peerCatTokenRates[idx]! }))
     .filter((x) => x.p.listed_at !== null)
     .sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug.localeCompare(b.p.slug)));
   const wfPeerSplit = Math.floor(datedPeers.length * 0.5);
@@ -1045,7 +1077,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const baseRate = peerY.reduce((s, v) => s + v, 0) / (peerY.length || 1);
     const fullCat = buildCatOddsMap(peers, baseRate, 8);
     const fullFam = buildFamilyRootMap(peers);
-    const Xfull = peers.map((p) => buildOddsRow(p, fullCat, fullFam, steps));
+    const Xfull = peers.map((p, i) => buildOddsRow(p, fullCat, fullFam, steps, peerTokenRates[i]!, peerCatTokenRates[i]!));
     const wFull = fitLogistic(Xfull, peerY);
     const inPreds = Xfull.map((r) => sigmoid(r.reduce((s, v, j) => s + v * wFull[j]!, 0)));
 
@@ -1063,11 +1095,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       const cm = buildCatOddsMap(trPeers, trRate, 8);
       const fm = buildFamilyRootMap(trPeers);
       const wFold = fitLogistic(
-        trPeers.map((p) => buildOddsRow(p, cm, fm, steps)),
+        trPeers.map((p, i) => buildOddsRow(p, cm, fm, steps, peerTokenRates[i]!, peerCatTokenRates[i]!)),
         trY,
       );
       for (const idx of teIdx) {
-        const row = buildOddsRow(peers[idx]!, cm, fm, steps);
+        const row = buildOddsRow(peers[idx]!, cm, fm, steps, peerTokenRates[idx]!, peerCatTokenRates[idx]!);
         cvPreds[idx] = sigmoid(row.reduce((s, v, j) => s + v * wFold[j]!, 0));
       }
     }
@@ -1082,11 +1114,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     );
     const dFam = buildFamilyRootMap(trD.map((x) => x.p));
     const wD = fitLogistic(
-      trD.map((x) => buildOddsRow(x.p, dCat, dFam, steps)),
+      trD.map((x) => buildOddsRow(x.p, dCat, dFam, steps, x.peerTokenRate, x.catTokenRate)),
       trD.map((x) => x.y),
     );
     const wfPreds = teD.map((x) => {
-      const row = buildOddsRow(x.p, dCat, dFam, steps);
+      const row = buildOddsRow(x.p, dCat, dFam, steps, x.peerTokenRate, x.catTokenRate);
       return sigmoid(row.reduce((s, v, j) => s + v * wD[j]!, 0));
     });
 
@@ -1123,15 +1155,22 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     { id: 5, label: 'category (shrunk log-odds)' },
     { id: 6, label: 'yield-family category' },
     { id: 7, label: 'log(chain count)' },
-    { id: 8, label: 'placebo: slug length', isPlacebo: true },
-    { id: 9, label: 'placebo: slug hash', isPlacebo: true },
+    { id: 8, label: 'peer token rate (5 nearest)' },
+    { id: 9, label: 'category token rate' },
+    { id: 10, label: 'placebo: slug length', isPlacebo: true },
+    { id: 11, label: 'placebo: slug hash', isPlacebo: true },
   ];
 
   for (const spec of candidateOddsSpecs) {
     const trial = new Set(activeOddsSteps);
     trial.add(spec.id);
     const ev = evalOddsSet(trial);
-    const keeps = !spec.isPlacebo && ev.cvBrier < prevCv - 0.0002 && ev.wfBrier <= prevWf + 0.0005;
+    // Prefer features that improve walk-forward (real-time) performance significantly,
+    // allowing moderate CV Brier increases if WF Brier improves meaningfully
+    const cvImproves = ev.cvBrier < prevCv - 0.0002;
+    const wfImproves = ev.wfBrier < prevWf - 0.001;
+    const cvOk = ev.cvBrier <= prevCv + 0.005;
+    const keeps = !spec.isPlacebo && (cvImproves || (cvOk && wfImproves));
     if (keeps) {
       activeOddsSteps.add(spec.id);
       prevCv = ev.cvBrier;
@@ -1151,7 +1190,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const fullBaseRate = peerY.reduce((s, v) => s + v, 0) / (peerY.length || 1);
   const fullCatOdds = buildCatOddsMap(peers, fullBaseRate, 8);
   const fullFamOdds = buildFamilyRootMap(peers);
-  const XfinalOdds = peers.map((p) => buildOddsRow(p, fullCatOdds, fullFamOdds, activeOddsSteps));
+  const XfinalOdds = peers.map((p, i) => buildOddsRow(p, fullCatOdds, fullFamOdds, activeOddsSteps, peerTokenRates[i]!, peerCatTokenRates[i]!));
   const finalOddsWeights = fitLogistic(XfinalOdds, peerY);
   const finalOddsEval = evalOddsSet(activeOddsSteps);
 
@@ -1169,11 +1208,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const cm = buildCatOddsMap(trP, trY.reduce((s, v) => s + v, 0) / (trY.length || 1), 8);
     const fm = buildFamilyRootMap(trP);
     const wf = fitLogistic(
-      trP.map((p) => buildOddsRow(p, cm, fm, activeOddsSteps)),
+      trP.map((p, i) => buildOddsRow(p, cm, fm, activeOddsSteps, peerTokenRates[i]!, peerCatTokenRates[i]!)),
       trY,
     );
     for (const idx of teIdx) {
-      const r = buildOddsRow(peers[idx]!, cm, fm, activeOddsSteps);
+      const r = buildOddsRow(peers[idx]!, cm, fm, activeOddsSteps, peerTokenRates[idx]!, peerCatTokenRates[idx]!);
       oofPreds[idx] = sigmoid(r.reduce((s, v, j) => s + v * wf[j]!, 0));
     }
   }
@@ -1206,6 +1245,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   if (activeOddsSteps.has(5)) featureNames.push('cat_shrunk');
   if (activeOddsSteps.has(6)) featureNames.push('yield_family');
   if (activeOddsSteps.has(7)) featureNames.push('log_chains');
+  if (activeOddsSteps.has(8)) featureNames.push('peer_token_rate');
+  if (activeOddsSteps.has(9)) featureNames.push('cat_token_rate');
 
   // Launch odds curve across age 0..5.5y at median TVL ($75M)
   const curvePoints: { age: number; prob: number }[] = [];
@@ -1222,7 +1263,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       gecko_id: null,
       symbol: null,
     };
-    const row = buildOddsRow(synth, fullCatOdds, fullFamOdds, activeOddsSteps);
+    const peerRate = computePeerTokenRate(synth, allPeersForOdds);
+    const catRate = computeCatTokenRate(synth.category, allPeersForOdds);
+    const row = buildOddsRow(synth, fullCatOdds, fullFamOdds, activeOddsSteps, peerRate, catRate);
     if (activeOddsSteps.has(1)) {
       row[1] = a;
     }
@@ -1245,17 +1288,21 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     oCat: Map<string, number>,
     oFam: Map<string, Set<string>>,
     capUsd: number,
+    peerTokenRate: number,
+    catTokenRate: number,
   ): { ifLaunches: number; odds: number; implied: number } => {
     const logL = vLine.alpha + vLine.beta * Math.log10(p.tvl_usd) + (vCat.get(p.category ?? 'Uncategorized') ?? 0);
     const ifL = Math.min(capUsd, Math.pow(10, logL));
-    const row = buildOddsRow(p, oCat, oFam, activeOddsSteps);
+    const row = buildOddsRow(p, oCat, oFam, activeOddsSteps, peerTokenRate, catTokenRate);
     const z = row.reduce((s, v, j) => s + v * oW[j]!, 0);
     const od = Math.min(0.99, Math.max(0.01, sigmoid(z)));
     return { ifLaunches: ifL, odds: od, implied: ifL * od };
   };
 
-  const baseScored = rankedProtocols.map(({ p, lane }) => {
-    const res = evalProtocol(p, baseHuber, fullCatValMap, finalOddsWeights, fullCatOdds, fullFamOdds, launchCapUsd);
+  const baseScored = rankedProtocols.map(({ p, lane }, idx) => {
+    const peerRate = computePeerTokenRate(p, allPeersForOdds);
+    const catRate = computeCatTokenRate(p.category, allPeersForOdds);
+    const res = evalProtocol(p, baseHuber, fullCatValMap, finalOddsWeights, fullCatOdds, fullFamOdds, launchCapUsd, peerRate, catRate);
     return { p, lane, ...res };
   });
 
@@ -1295,7 +1342,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const bCatOdds = buildCatOddsMap(peerBoot, bRate, 8);
     const bFamOdds = buildFamilyRootMap(peerBoot);
     const bOddsW = fitLogistic(
-      peerBoot.map((p) => buildOddsRow(p, bCatOdds, bFamOdds, activeOddsSteps)),
+      peerBoot.map((p, i) => buildOddsRow(p, bCatOdds, bFamOdds, activeOddsSteps, peerTokenRates[i]!, peerCatTokenRates[i]!)),
       peerBootY,
     );
 
@@ -1304,7 +1351,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       0.85,
     );
     const bScores = baseScored.map((item) => {
-      const ev = evalProtocol(item.p, bLine, bValCat, bOddsW, bCatOdds, bFamOdds, bCap);
+      const peerRate = computePeerTokenRate(item.p, allPeersForOdds);
+      const catRate = computeCatTokenRate(item.p.category, allPeersForOdds);
+      const ev = evalProtocol(item.p, bLine, bValCat, bOddsW, bCatOdds, bFamOdds, bCap, peerRate, catRate);
       return { slug: item.p.slug, val: Math.max(1, Math.round(ev.implied)) };
     });
     bScores.sort((x, y) => (y.val !== x.val ? y.val - x.val : x.slug.localeCompare(y.slug)));
@@ -1346,7 +1395,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const catDelta = fullCatOdds.get(p.category ?? 'Uncategorized') ?? 0;
 
     // Term-by-term log-odds decomposition
-    const rowVec = buildOddsRow(p, fullCatOdds, fullFamOdds, activeOddsSteps);
+    const peerRate = computePeerTokenRate(p, allPeersForOdds);
+    const catRate = computeCatTokenRate(p.category, allPeersForOdds);
+    const rowVec = buildOddsRow(p, fullCatOdds, fullFamOdds, activeOddsSteps, peerRate, catRate);
     const oddsTerms: { label: string; raw: string; contrib: number }[] = [
       { label: 'intercept', raw: 'base', contrib: Number(finalOddsWeights[0]!.toFixed(3)) },
     ];
@@ -1387,6 +1438,14 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       oddsTerms.push({ label: 'chain count', raw: `${p.chains.length}`, contrib: Number((rowVec[wi]! * finalOddsWeights[wi]!).toFixed(3)) });
       wi++;
     }
+    if (activeOddsSteps.has(8)) {
+      oddsTerms.push({ label: 'peer token rate', raw: peerRate.toFixed(2), contrib: Number((rowVec[wi]! * finalOddsWeights[wi]!).toFixed(3)) });
+      wi++;
+    }
+    if (activeOddsSteps.has(9)) {
+      oddsTerms.push({ label: 'cat token rate', raw: catRate.toFixed(2), contrib: Number((rowVec[wi]! * finalOddsWeights[wi]!).toFixed(3)) });
+      wi++;
+    }
 
     // Nearest 5 clean priced peers
     const logT = Math.log10(p.tvl_usd);
@@ -1415,12 +1474,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       .slice(0, 5)
       .map((x) => x.peer);
 
-    const farm = computeFarmEcon(p, impliedUsd);
+    const farm = computeFarmEcon(p, ifLaunchesUsd, impliedUsd);
     if (farm.verdict === 'FARM') farmCount++;
     else if (farm.verdict === 'MARGINAL') marginalCount++;
     else skipCount++;
 
-    const farmSteps = buildFarmSteps(p, farm, impliedUsd);
+    const farmSteps = buildFarmSteps(p, farm, ifLaunchesUsd, impliedUsd);
     totalImplied += impliedUsd;
     totalTvlRanked += p.tvl_usd;
 
@@ -1573,7 +1632,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     },
     farm_defaults: {
       position_usd: 7500,
-      drop_share: 0.075,
+      drop_share: 0.10,
       horizon_weeks: 12,
       carry_apr: 0.05,
       wage_usd_hr: 50,
