@@ -45,6 +45,10 @@ if (!existsSync(inFile)) {
 const outDir = getArg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 const snapshot = parseSnapshot(readFileSync(inFile, 'utf8'));
 const { board, radar } = buildRadar(snapshot);
+if (radar.ranked_count + radar.live_count + radar.aside_count !== radar.total_protocols) {
+  process.stderr.write(`token-radar: accounting mismatch ${radar.ranked_count}+${radar.live_count}+${radar.aside_count}!=${radar.total_protocols}\n`);
+  process.exit(1);
+}
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token-radar: board rejected: ${issue}\n`);
